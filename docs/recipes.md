@@ -175,7 +175,9 @@ Registry.set "authorizers", authorizers
 reactor = HTTP.get 
   origin: "https://api.example.com"
   target: "/profile"
-  authorization: [ "bearer" ]
+  authorization: [
+    { challenge: { scheme: "bearer" } }
+  ]
 
 response = await EventCoroutine
   .make reactor

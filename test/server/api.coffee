@@ -14,6 +14,20 @@ api
   .use express.json()
   .use express.text()
 
+  .get "/", ( request, response ) ->
+    response.status( 200 ).json
+      name: "altair-test"
+      resources:
+        "sky-authorization":
+          template: "/sky-authorization"
+          methods:
+            get:
+              request:
+                authorization: [ "rune" ]
+              response:
+                "content-type": [ "application/json" ]
+                status: [ 200 ]
+
   .get "/status/:code/:id", ( request, response ) ->
     { id } = request.params
     response.status( parseInt request.params.code ).json { id }
@@ -57,6 +71,13 @@ api
       response.status( 200 ).json { message: "success" }
     else
       response.set "www-authenticate", "Bearer"
+      response.status( 401 ).send()
+
+  .get "/sky-authorization", ( request, response ) ->
+    if request.headers.authorization == "rune secret-rune"
+      response.status( 200 ).json { message: "sky-success" }
+    else
+      response.set "www-authenticate", 'rune realm="altair"'
       response.status( 401 ).send()
 
   .get "/too-many-requests/:id", do ( counts = {}) -> 

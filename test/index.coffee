@@ -5,7 +5,7 @@ import mimic from "./mimic"
 
 import express from "express"
 import { sleep } from "@dashkite/joy/time"
-import { test } from "@dashkite/amen"
+import { test, success } from "@dashkite/amen"
 import print from "@dashkite/amen-console"
 
 import Server from "./server"
@@ -32,4 +32,4 @@ do ->
   # make sure we exit even if we have pending reactors
   # or other scheduled events to avoid hanging
   await sleep 500
-  process.exit()
+  process.exit if success then 0 else 1

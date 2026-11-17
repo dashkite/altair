@@ -21,6 +21,19 @@ export default ({ origin }) -> [
       "done"
     ]
 
+  subtest "malformed authorization element", ->
+    events = HTTP.get {
+      origin
+      target: "/status/200"
+      authorization: [ "bearer" ]
+    }
+
+    await advance events, [
+      { throw: false, Events[ "ill-formed-authorization" ]... }
+      { throw: false, Events[ "request-failure" ]... }
+      "done"
+    ]
+
   subtest "malformed response content", ->
     events = HTTP.get {
       origin

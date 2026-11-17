@@ -116,7 +116,7 @@ request = ( sublime ) ->
                         request = await Request.Builder
                           .make specifier
                           .update Fn.tee ( input ) ->
-                            input.authorization = challenges
+                            input.authorization = challenges.map ( challenge ) -> { challenge }
                           .get()
 
                   when "too many requests", "service unavailable", "gateway timeout"

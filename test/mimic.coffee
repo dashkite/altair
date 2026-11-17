@@ -1,4 +1,5 @@
 # set up fetch API
+import esbuild from "esbuild"
 import { test } from "@dashkite/amen"
 import print from "@dashkite/amen-console"
 import { pipe, tee } from "@dashkite/joy/function"
@@ -9,6 +10,15 @@ import scenarios from "./scenarios"
 import Server from "./server"
 
 export default ( context ) ->
+
+  await esbuild.build
+    entryPoints: [ "./build/browser/test/browser.js" ]
+    outfile: "./build/browser/test/browser.js"
+    allowOverwrite: true
+    bundle: true
+    platform: "browser"
+    conditions: [ "browser", "import", "default" ]
+    format: "esm"
 
   { parallel, sequential } = await scenarios()
 
