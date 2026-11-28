@@ -1,6 +1,6 @@
 import assert from "@dashkite/assert"
 import { sleep } from "@dashkite/joy/time"
-import { start } from "@dashkite/river"
+import { collect, start } from "@dashkite/river"
 import { Address, HTTP, subtest, advance } from "./helpers"
 
 
@@ -102,5 +102,184 @@ export default ({ origin }) -> [
         break
       
     await advance events, "done"
+
+  subtest "write-through hit with vendor media type", ->
+
+    id = Address.make()
+    vendorType = "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0"
+
+    pending = collect HTTP.put {
+      origin
+      target: "/posts/delay/300/#{ id }"
+      headers:
+        accept: vendorType
+        "content-type": vendorType
+      content: { id, title: "Edited" }
+    }
+
+    await sleep 100
+
+    events = HTTP.get {
+      origin
+      target: "/posts/delay/300/#{ id }"
+      headers:
+        accept: vendorType
+    }
+
+    { value: { response }} = await advance events, "cache-hit"
+    assert.equal id, response.content.id
+    assert.equal "Edited", response.content.title
+    assert.equal "application/vnd.dashkite.com.post+json; charset=utf8; version=1.0.0",
+      ( response.headers.get "content-type" ).format()
+
+    await advance events, [ "ok", "success", "done" ]
+
+    putEvents = await pending
+    assert.deepEqual [ "cache-miss", "ok", "success" ], putEvents.map ({ name }) -> name
+    putResponse = putEvents.find(({ name }) -> name == "ok")?.response
+    assert.equal 200, putResponse.status
+    assert.equal "Edited", putResponse.content.title
+    assert.equal 1, putResponse.content.putCount
+
+    events = HTTP.get {
+      origin
+      target: "/posts/delay/300/#{ id }"
+      headers:
+        accept: vendorType
+    }
+    await advance events, "cache-miss"
+    { value: { response: getResponse }} = await advance events, "ok"
+    await advance events, [ "success", "done" ]
+    assert.equal 200, getResponse.status
+    assert.equal "Edited", getResponse.content.title
+    assert.equal 1, getResponse.content.putCount
+
+  subtest "write-through with sky-sublime vendor media type", ->
+
+    id = Address.make()
+
+    putEvents = await collect HTTP.put {
+      resource:
+        origin: origin
+        name: "post"
+        bindings:
+          post: id
+      content: { id, title: "Sky Edited" }
+    }
+
+    assert.deepEqual [ "cache-miss", "ok", "success" ], putEvents.map ({ name }) -> name
+    putResponse = putEvents.find(({ name }) -> name == "ok")?.response
+    assert.equal 200, putResponse.status
+    assert.equal id, putResponse.content.id
+    assert.equal "Sky Edited", putResponse.content.title
+    assert.equal 1, putResponse.content.putCount
+
+    getEvents = await collect HTTP.get {
+      resource:
+        origin: origin
+        name: "post"
+        bindings:
+          post: id
+    }
+
+    assert.deepEqual [ "cache-miss", "ok", "success" ], getEvents.map ({ name }) -> name
+    getResponse = getEvents.find(({ name }) -> name == "ok")?.response
+    assert.equal 200, getResponse.status
+    assert.equal "Sky Edited", getResponse.content.title
+    assert.equal 1, getResponse.content.putCount
+
+  subtest "write-through with comma-separated accept", ->
+
+    id = Address.make()
+    putEvents = await collect HTTP.put {
+      origin
+      target: "/vendor/#{ id }"
+      headers:
+        accept: "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0;q=0.9, application/json;q=0.8"
+      content: { id, title: "Multi Accept" }
+    }
+    assert.deepEqual [ "cache-miss", "ok", "success" ], putEvents.map ({ name }) -> name
+    putResponse = putEvents.find(({ name }) -> name == "ok")?.response
+    assert putResponse.status == 200, "multi-accept status: #{ putResponse.status }"
+    assert putResponse.content.title == "Multi Accept", "multi-accept title: #{ putResponse.content.title }"
+    assert putResponse.content.putCount == 1, "multi-accept putCount: #{ putResponse.content.putCount }"
+
+  subtest "write-through with accept fallback", ->
+
+    id2 = Address.make()
+    pending = collect HTTP.put {
+      origin
+      target: "/vendor/delay/300/#{ id2 }"
+      headers:
+        accept: "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0;q=0.9"
+      content: { id: id2, title: "Accept Fallback" }
+    }
+
+    await sleep 100
+
+    events = HTTP.get {
+      origin
+      target: "/vendor/delay/300/#{ id2 }"
+      headers:
+        accept: "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0"
+    }
+    { value: { name: firstEvent, response }} = await events.next()
+    assert firstEvent == "cache-hit", "expected cache-hit, got #{ firstEvent }"
+    assert response.content.title == "Accept Fallback", "expected title, got #{ response.content?.title }"
+    actualType = ( response.headers.get "content-type" ).format()
+    assert actualType == "application/vnd.dashkite.com.post+json; charset=utf8; version=1.0.0",
+      "unexpected content-type: #{ actualType }"
+    await advance events, [ "ok", "success", "done" ]
+
+    fallbackEvents = await pending
+    assert.deepEqual [ "cache-miss", "ok", "success" ], fallbackEvents.map ({ name }) -> name
+    fallbackPut = fallbackEvents.find(({ name }) -> name == "ok")?.response
+    assert fallbackPut.status == 200, "fallback status: #{ fallbackPut.status }"
+    assert fallbackPut.content.putCount == 1, "fallback putCount: #{ fallbackPut.content.putCount }"
+
+  subtest "write-through with wildcard accept preserves application/json", ->
+
+    id = Address.make()
+    pending = collect HTTP.put {
+      origin
+      target: "/vendor/delay/300/#{ id }"
+      headers:
+        accept: "*/*"
+      content: { id, title: "Wildcard" }
+    }
+
+    await sleep 100
+
+    events = HTTP.get {
+      origin
+      target: "/vendor/delay/300/#{ id }"
+      headers:
+        accept: "application/json"
+    }
+    { value: { response }} = await advance events, "cache-hit"
+    assert.equal "Wildcard", response.content.title
+    assert.equal "application/json",
+      ( response.headers.get "content-type" ).format()
+    await advance events, [ "ok", "success", "done" ]
+
+    putEvents = await pending
+    assert.deepEqual [ "cache-miss", "ok", "success" ], putEvents.map ({ name }) -> name
+    putResponse = putEvents.find(({ name }) -> name == "ok")?.response
+    assert.equal 200, putResponse.status
+    assert.equal 1, putResponse.content.putCount
+
+  subtest "bodyless put with vendor accept succeeds", ->
+
+    id = Address.make()
+    putEvents = await collect HTTP.put {
+      origin
+      target: "/vendor/#{ id }"
+      headers:
+        accept: "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0"
+    }
+    assert.deepEqual [ "cache-miss", "ok", "success" ], putEvents.map ({ name }) -> name
+    putResponse = putEvents.find(({ name }) -> name == "ok")?.response
+    assert.equal 200, putResponse.status
+    assert.equal 1, putResponse.content.putCount
 
 ]

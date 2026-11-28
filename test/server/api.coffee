@@ -10,9 +10,18 @@ api.use cors
   allowedHeaders: [ "authorization", "content-type", "accept" ]
   exposedHeaders: [ "location", "www-authenticate" ]
 
+vendorType = "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0"
+posts = new Map
+vendors = new Map
+
 api
   .use express.json()
+  .use express.raw type: "application/*+json"
   .use express.text()
+  .use ( request, _response, next ) ->
+    if Buffer.isBuffer request.body
+      request.body = JSON.parse request.body.toString "utf8"
+    next()
 
   .get "/", ( request, response ) ->
     response.status( 200 ).json
@@ -26,6 +35,19 @@ api
                 authorization: [ "rune" ]
               response:
                 "content-type": [ "application/json" ]
+                status: [ 200 ]
+        "post":
+          template: "/posts/{post}"
+          methods:
+            get:
+              response:
+                "content-type": [ vendorType ]
+                status: [ 200 ]
+            put:
+              request:
+                "content-type": [ vendorType ]
+              response:
+                "content-type": [ vendorType ]
                 status: [ 200 ]
 
   .get "/status/:code/:id", ( request, response ) ->
@@ -126,5 +148,127 @@ api
     response
       .status 200
       .json id: request.params.id
+
+  .put "/posts/delay/:ms/:id", ( request, response ) ->
+    { ms, id } = request.params
+    await sleep parseInt ms
+    previous = posts.get id
+    record = {
+      request.body...
+      id
+      putCount: ( previous?.putCount ? 0 ) + 1
+    }
+    posts.set id, record
+    response
+      .status 200
+      .set "content-type", vendorType
+      .send JSON.stringify record
+
+  .get "/posts/delay/:ms/:id", ( request, response ) ->
+    { id } = request.params
+    if ( record = posts.get id )?
+      response
+        .status 200
+        .set "content-type", vendorType
+        .send JSON.stringify record
+    else
+      response.status( 404 ).send()
+
+  .put "/posts/:id", ( request, response ) ->
+    { id } = request.params
+    previous = posts.get id
+    record = {
+      request.body...
+      id
+      putCount: ( previous?.putCount ? 0 ) + 1
+    }
+    posts.set id, record
+    response
+      .status 200
+      .set "content-type", vendorType
+      .send JSON.stringify record
+
+  .get "/posts/:id", ( request, response ) ->
+    { id } = request.params
+    if ( record = posts.get id )?
+      response
+        .status 200
+        .set "content-type", vendorType
+        .send JSON.stringify record
+    else
+      response.status( 404 ).send()
+
+  .put "/vendor/delay/:ms/:id", ( request, response ) ->
+    { ms, id } = request.params
+    await sleep parseInt ms
+    previous = vendors.get id
+    record = {
+      request.body...
+      id
+      putCount: ( previous?.putCount ? 0 ) + 1
+    }
+    vendors.set id, record
+    accept = request.headers.accept ? ""
+    responseType =
+      if accept.includes "application/vnd.dashkite.com.post+json"
+        vendorType
+      else
+        "application/json"
+    response
+      .status 200
+      .set "content-type", responseType
+      .send JSON.stringify record
+
+  .get "/vendor/delay/:ms/:id", ( request, response ) ->
+    { id } = request.params
+    if ( record = vendors.get id )?
+      accept = request.headers.accept ? ""
+      responseType =
+        if accept.includes "application/vnd.dashkite.com.post+json"
+          vendorType
+        else
+          "application/json"
+      response
+        .status 200
+        .set "content-type", responseType
+        .send JSON.stringify record
+    else
+      response.status( 404 ).send()
+
+  .put "/vendor/:id", ( request, response ) ->
+    { id } = request.params
+    previous = vendors.get id
+    record = {
+      request.body...
+      id
+      putCount: ( previous?.putCount ? 0 ) + 1
+    }
+    vendors.set id, record
+    accept = request.headers.accept ? ""
+    responseType =
+      if accept.includes "application/vnd.dashkite.com.post+json"
+        vendorType
+      else
+        "application/json"
+    response
+      .status 200
+      .set "content-type", responseType
+      .send JSON.stringify record
+
+  .get "/vendor/:id", ( request, response ) ->
+    { id } = request.params
+    if ( record = vendors.get id )?
+      accept = request.headers.accept ? ""
+      responseType =
+        if accept.includes "application/vnd.dashkite.com.post+json"
+          vendorType
+        else
+          "application/json"
+      response
+        .status 200
+        .set "content-type", responseType
+        .send JSON.stringify record
+    else
+      response.status( 404 ).send()
 
 export default api

@@ -1,4 +1,60 @@
+import * as Type from "@dashkite/joy/type"
+import { Accept, ContentType } from "@dashkite/http-headers"
 import convert from "@dashkite/sublime/convert"
+
+isConcrete = ( mediaType ) ->
+  mediaType? &&
+  mediaType.type? &&
+  mediaType.subtype? &&
+  mediaType.type != "*" &&
+  mediaType.subtype != "*"
+
+parseContentType = ( value ) ->
+  if value instanceof ContentType
+    value
+  else if Type.isString value
+    ContentType.make value if value.trim().length > 0
+  else if Type.isObject value
+    ContentType.make value
+
+parseAccept = ( value ) ->
+  if value instanceof Accept
+    value
+  else if Type.isString value
+    Accept.make value if value.trim().length > 0
+  else if Type.isArray value
+    Accept.make value
+
+formatMediaType = ( mediaType ) ->
+  if mediaType.parameters?.q?
+    entries = Object.entries( mediaType.parameters ).filter ([ key ]) -> key != "q"
+    next = { mediaType... }
+    if entries.length > 0
+      next.parameters = Object.fromEntries entries
+    else
+      delete next.parameters
+    ContentType.format next
+  else
+    ContentType.format mediaType
+
+resolveContentType = ( request ) ->
+  contentType = parseContentType (
+    request.headers?.get?( "content-type" ) ?
+      request.data?.headers?[ "content-type" ]
+  )
+  accept = parseAccept (
+    request.headers?.get?( "accept" ) ?
+      request.data?.headers?[ "accept" ]
+  )
+
+  selected =
+    if isConcrete( contentType ) && ( !accept? || accept.supported contentType )
+      contentType
+    else if accept?
+      accept.candidates?.find isConcrete
+
+  if selected?
+    formatMediaType selected
 
 cache = ({ Request, Response }) ->
 
@@ -10,10 +66,16 @@ cache = ({ Request, Response }) ->
         Request.Builder.make { specifier..., method: "get" }
     
     response: ( request ) ->
+      headers = if ( contentType = resolveContentType request )?
+        { "content-type": contentType }
+      else
+        {}
+
       convert to: "fetch",
         Response.Builder.make {
           request: request.data
           status: 200
+          headers
           content: request.content
         }
 
