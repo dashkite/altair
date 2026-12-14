@@ -8,7 +8,9 @@ cat = ( ax, bx ) -> [ ax..., bx... ]
 do ->
 
   origin = "#{ scheme }://#{ domain }:#{ port }"
-  context = { scheme, domain, port, origin }
+  queueOrigin = "#{ scheme }://#{ domain }:#{ port + 2 }"
+  otherOrigin = "#{ scheme }://#{ domain }:#{ port + 3 }"
+  context = { scheme, domain, port, origin, queueOrigin, otherOrigin }
   
   { parallel, sequential } = await scenarios()
 

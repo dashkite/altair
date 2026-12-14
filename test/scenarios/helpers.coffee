@@ -25,7 +25,7 @@ HTTP = Altair
   .use Sublime.make [ sky ]
 
 subtest = ( description, action ) ->
-  test description, wait: 1000, action
+  test description, wait: 5000, action
 
 advance = curry binary do ->
 

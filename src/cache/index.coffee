@@ -56,6 +56,52 @@ resolveContentType = ( request ) ->
   if selected?
     formatMediaType selected
 
+fallbackCaches = new Map
+
+isGetRequest = ( request ) ->
+  if Type.isString( request ) || ( request instanceof URL )
+    true
+  else
+    ( request?.method ? "GET" ).toUpperCase() == "GET"
+
+requestKey = ( request ) ->
+  if Type.isString request
+    request
+  else if request instanceof URL
+    request.toString()
+  else
+    request?.url
+
+class FallbackCache
+
+  @make: ->
+    Object.assign ( new @ ), entries: new Map
+
+  match: ( request ) ->
+    return undefined unless isGetRequest request
+    stored = @entries.get requestKey request
+    stored?.clone()
+
+  put: ( request, response ) ->
+    return undefined unless isGetRequest request
+    key = requestKey request
+    @entries.set key, response.clone() if key? && response?
+    undefined
+
+  delete: ( request ) ->
+    return false unless isGetRequest request
+    @entries.delete requestKey request
+
+openCacheStore = ( name ) ->
+  if globalThis.caches?
+    await globalThis.caches.open name
+  else
+    store = fallbackCaches.get name
+    unless store?
+      store = FallbackCache.make()
+      fallbackCaches.set name, store
+    store
+
 cache = ({ Request, Response }) ->
 
   Synthetic =
@@ -82,7 +128,7 @@ cache = ({ Request, Response }) ->
   class Cache
 
     @make: ( name ) ->
-      cache = await caches.open name
+      cache = await openCacheStore name
       Object.assign ( new @ ), { name, cache }
 
     match: ( request ) ->

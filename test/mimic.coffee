@@ -22,7 +22,7 @@ export default ( context ) ->
 
   { parallel, sequential } = await scenarios()
 
-  await Server.start [ "api", "static" ]
+  await Server.start [ "api", "api-queue", "api-other", "static" ]
 
   port = Server.servers[ "static" ].port
   results = []
@@ -57,6 +57,6 @@ export default ( context ) ->
     throw error
 
   finally
-    await Server.stop [ "api", "static" ]
+    await Server.stop [ "api", "api-queue", "api-other", "static" ]
 
   results

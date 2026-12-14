@@ -26,7 +26,7 @@ HTTP = Altair.make().use sublime
 
 To fetch a resource's content or simply verify its existence without downloading the body, you can issue `get` and `head` requests.
 
-Altair provides methods mapped directly to HTTP verbs. While they return reactive generators, you can delegate them to a coroutine runner to extract just the final response. The `head` method behaves exactly like `get` but ensures the response body is omitted, saving bandwidth when you only need headers.
+Altair provides methods mapped directly to HTTP verbs. While they return reactive generators, you can delegate them to a coroutine runner to extract just the final response. The `head` method behaves like `get` but ensures the response body is omitted, saving bandwidth when you only need headers.
 
 ```coffeescript
 import { start } from "@dashkite/river"
@@ -35,14 +35,14 @@ import { start } from "@dashkite/river"
 start do ->
   response = yield from HTTP.get 
     origin: "https://api.example.com"
-    target: "/users/1"
+    target: "/authors/1"
   console.log response.content
 
 # check if a resource exists
 start do ->
   response = yield from HTTP.head
     origin: "https://api.example.com"
-    target: "/users/2"
+    target: "/authors/2"
   console.log response.status
 ```
 
@@ -55,7 +55,7 @@ start do ->
 
 To create a new resource where the server determines the final identifier, you should dispatch a `post` request.
 
-Because `post` operations are not strictly idempotent and do not imply a specific cache location, Altair dispatches them directly to the network without populating the local write-through cache.
+Because `post` operations are not strictly idempotent and do not imply a specific cache location, Altair dispatches them directly to the network without populating the local write-through cache, while serializing them through the per-origin `WriteQueue` ahead of subsequent same-origin writes and `cache-miss` reads.
 
 ```coffeescript
 import { start } from "@dashkite/river"
@@ -63,7 +63,7 @@ import { start } from "@dashkite/river"
 start do ->
   response = yield from HTTP.post 
     origin: "https://api.example.com"
-    target: "/users"
+    target: "/authors"
     content: { name: "Bob" }
   console.log response.content
 ```
@@ -77,22 +77,24 @@ start do ->
 
 To update or remove an existing resource, you can use `put`, `patch`, or `delete` while taking advantage of local caching for immediate interface updates.
 
-Altair implements a write-through cache strategy. Initiating a `put` or `delete` automatically creates or removes a synthetic entry in the cache. When you immediately fetch that resource, Altair yields a `cache-hit` event, reducing perceived latency. The `patch` method can be used when you only need to partially modify a resource over the network.
+Altair implements a write-through cache strategy. Initiating a `put` or `delete` automatically creates or removes a synthetic entry in the cache during the `preparing` phase. When you immediately fetch that same resource—even on the very next statement without sleeping—Altair awaits `preparing` completion (`< 1ms`) and yields a `cache-hit` event immediately without waiting for the network write to finish. The `patch` method can be used when you only need to partially modify a resource over the network.
 
 ```coffeescript
+import { start } from "@dashkite/river"
+
 # partially modify a resource over the network
-HTTP.patch
+start HTTP.patch
   origin: "https://api.example.com"
   target: "/settings"
   content: { status: "active" }
 
 # completely replace a resource and update the local cache
-HTTP.put 
+start HTTP.put 
   origin: "https://api.example.com"
   target: "/settings"
   content: { theme: "dark" }
 
-# fetch the same resource immediately, hitting the cache
+# fetch the same resource immediately, hitting the cache without waiting for fetch
 events = HTTP.get
   origin: "https://api.example.com"
   target: "/settings"
@@ -102,10 +104,48 @@ if value.name == "cache-hit"
   console.log "Cache hit:", value.response.content
 ```
 
-1. Initiate a `patch` to partially modify data, or a `put` to completely replace it.
-2. Initiate a `get` request for the same resource without waiting for the `put` to complete.
+1. Start a `patch` to partially modify data, or a `put` to completely replace it.
+2. Initiate a `get` request for the same resource without waiting for the `put` network call to complete.
 3. Pull the first event from the `get` reactor.
 4. Verify the event is a `cache-hit` containing the optimistically injected data.
+
+## Sequencing Concurrent Writes and Chained Mutations
+
+To ensure a newly created entity and a follow-up relationship write both settle before a collection view refreshes—even across separate `Altair` instances in the same runtime—you can chain the follow-up mutation inside an `EventCoroutine` handler.
+
+Because `WriteQueue` is shared at the module level per origin (just like the `"altair"` cache store), a resource client and a separate query client automatically share FIFO write serialization. When a `post` completes on the network, Altair allows the chained follow-up `put` to run immediately while keeping a short post-settlement microtask grace window active so concurrent `cache-miss` `get` requests wait until both writes complete.
+
+```coffeescript
+import EventCoroutine from "@dashkite/reactive/event-coroutine"
+import { collect } from "@dashkite/river"
+
+# Separate Altair instances in the same runtime share the same WriteQueue
+createAndLink = EventCoroutine
+  .make HTTP.post
+    origin: "https://api.example.com"
+    target: "/posts"
+    content: { title: "Field Notes" }
+  .when "created", ({ response }) ->
+    postId = response.content.address
+    collect queryHTTP.put
+      origin: "https://api.example.com"
+      target: "/authors/ada/posts/#{ postId }"
+      content: { linked: true }
+  .start()
+
+# Concurrent collection read yields `cache-miss` immediately, then holds its
+# network fetch until both `post` and the chained `put` settle on the server.
+feedEvents = collect queryHTTP.get
+  origin: "https://api.example.com"
+  target: "/posts"
+
+await Promise.all [ createAndLink, feedEvents ]
+```
+
+1. Start the primary `post` mutation wrapped in an `EventCoroutine`.
+2. Inside `.when("created")` (or `.when("success")`), dispatch the dependent follow-up `put` on the same origin.
+3. Dispatch any concurrent collection or detail `get` requests normally without manual locks or application-tier caches.
+4. Altair automatically holds `cache-miss` network fetches on that origin until both the primary write and the chained follow-up write finish.
 
 ## Interrogating Server Capabilities
 
@@ -119,7 +159,7 @@ import { start } from "@dashkite/river"
 start do ->
   response = yield from HTTP.options 
     origin: "https://api.example.com"
-    target: "/users"
+    target: "/authors"
   
   # inspect the allow header for supported methods
   console.log response.headers.allow
@@ -156,7 +196,7 @@ if results.find ( e ) -> e.name == "failure"
 
 To orchestrate complex authentication flows, you can pause the reactor when it yields an authentication challenge, fetch credentials, and then resume the request.
 
-When a server returns a `401 Unauthorized`, Altair pauses and yields an `authenticate` event. Using an event coroutine, you can intercept this specific event, asynchronously gather the required credentials, and signal Altair to rebuild the request and retry.
+When a server returns a `401 Unauthorized`, Altair pauses and yields an `authenticate` event (temporarily suspending active writes from the per-origin `WriteQueue` so authentication endpoints and concurrent reads on the same origin never block). Using an event coroutine, you can intercept this specific event, asynchronously gather the required credentials, and signal Altair to rebuild the request and retry.
 
 ```coffeescript
 import EventCoroutine from "@dashkite/reactive/event-coroutine"

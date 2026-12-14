@@ -6,11 +6,19 @@ Before exploring the API, it is helpful to understand the core structures that A
 
 ### Specifiers
 
-Altair HTTP methods accept a `specifier`. A specifier is a data structure, typically a plain object, that describes the desired HTTP request. Common properties include `origin`, `target`, `headers`, and `content`. Altair passes this specifier directly to the underlying protocol's Request Builder (such as `Sublime.Request.Builder`) to construct a formal request representation.
+Altair HTTP methods accept a `specifier`. A specifier is a data structure, typically a plain object, that describes the desired HTTP request. Common properties include `origin`, `target`, `query`, `headers`, `resource`, and `content`. Altair passes this specifier directly to the underlying protocol's Request Builder (such as `Sublime.Request.Builder`) to construct a formal request representation.
 
 ### Reactors
 
 Rather than returning a standard Promise, Altair methods return a `reactor`. A reactor is an asynchronous generator that yields a stream of discrete semantic events throughout the lifecycle of the request. By yielding events instead of just the final response, a reactor allows consumers to observe and interact with intermediate states, such as cache hits, authentication challenges, and offline retries.
+
+### Per-Origin Write Ordering
+
+Altair classifies HTTP methods into **writes** (`post`, `put`, `delete`, `patch`) and **reads** (`get`, `head`, `options`), coordinating them through a module-shared per-origin FIFO `WriteQueue` alongside the shared `"altair"` cache store (`globalThis.caches.open("altair")`, with an automatic spec-compatible in-memory `Map` fallback in bare Node.js contexts where `globalThis.caches` is not installed):
+
+- Multiple `Altair` instances in the same runtime share the exact same per-origin write ordering and write-through cache store.
+- Writes enter `preparing` lazily when iteration begins (`.next()`), apply optimistic write-through cache updates (`put` seeding a synthetic `200` entry, `delete` evicting it) **before** yielding `cache-miss`, and dispatch their network requests in strict FIFO order per origin.
+- Reads await any in-memory `preparing` write on that origin, check the write-through cache **first** (yielding `cache-hit` immediately without waiting for in-flight writes to settle on the network), and on `cache-miss` yield `cache-miss` immediately before awaiting the origin's `WriteQueue` becoming `idle` prior to calling `fetch`.
 
 ### Event Schema
 
@@ -25,6 +33,11 @@ When a reactor yields an event, it always follows a consistent schema:
 ## Altair
 
 The `Altair` class provides the primary interface for initiating reactive HTTP requests. It relies on a protocol provider, typically [Sublime](https://github.com/dashkite/sublime), to define the underlying request and response structures.
+
+### queue
+$queue \to queue$
+
+Exposes the module-shared per-origin `WriteQueue` singleton (also available as a named `WriteQueue` export from `@dashkite/altair` and default export from `@dashkite/altair/queue`).
 
 ### make
 $make: \to altair$
@@ -52,70 +65,70 @@ HTTP = Altair.make().use Sublime.make()
 ### get
 $get: specifier \to reactor$
 
-Initiates an HTTP `get` request to retrieve a resource. Altair checks its local write-through cache before dispatching the network request, yielding a `cache-hit` event if a valid entry exists.
+Initiates an HTTP `get` request to retrieve a resource. Altair awaits any concurrently `preparing` write on the target origin, checks its local write-through cache first (yielding `cache-hit` immediately if a synthetic `put` entry exists), and on `cache-miss` yields `cache-miss` immediately before waiting for active writes on that origin to become `idle` prior to dispatching `fetch`. Concurrent `get` requests on the same origin run in parallel once writes finish.
 
 ```coffeescript
 events = HTTP.get 
   origin: "https://api.example.com"
-  target: "/users/1"
+  target: "/authors/1"
 ```
 
 ### put
 $put: specifier \to reactor$
 
-Initiates an HTTP `put` request to replace a resource. Altair optimistically updates the local write-through cache with the request's content immediately before dispatching the request to the network.
+Initiates an HTTP `put` request to replace a resource. Altair registers the write on the per-origin `WriteQueue`, optimistically updates the local write-through cache with a synthetic `get` response before yielding `cache-miss`, dispatches the network request in strict per-origin FIFO write order, and removes the temporary synthetic cache entry once the network lifecycle settles.
 
 ```coffeescript
 events = HTTP.put 
   origin: "https://api.example.com"
-  target: "/users/1"
+  target: "/authors/1"
   content: { name: "Alice" }
 ```
 
 ### post
 $post: specifier \to reactor$
 
-Initiates an HTTP `post` request to create a new resource or submit data. Unlike `put`, this method does not populate the write-through cache because the resulting resource identifier or state is determined by the server.
+Initiates an HTTP `post` request to create a new resource or submit data. Unlike `put`, this method does not populate the write-through cache because the resulting resource identifier or state is determined by the server, while still participating in per-origin FIFO write serialization so subsequent writes and `cache-miss` reads observe post-creation server state.
 
 ```coffeescript
 events = HTTP.post 
   origin: "https://api.example.com"
-  target: "/users"
+  target: "/authors"
   content: { name: "Bob" }
 ```
 
 ### delete
 $delete: specifier \to reactor$
 
-Initiates an HTTP `delete` request to remove a resource. Altair optimistically clears the corresponding entry from the local write-through cache immediately before dispatching the network request.
+Initiates an HTTP `delete` request to remove a resource. Altair registers the write on the per-origin `WriteQueue`, optimistically clears any corresponding synthetic entry from the local write-through cache before yielding `cache-miss`, and dispatches the network request in strict per-origin FIFO write order.
 
 ```coffeescript
 events = HTTP.delete 
   origin: "https://api.example.com"
-  target: "/users/1"
+  target: "/authors/1"
 ```
 
 ### patch
 $patch: specifier \to reactor$
 
-Initiates an HTTP `patch` request to partially modify an existing resource. 
+Initiates an HTTP `patch` request to partially modify an existing resource, participating in per-origin FIFO write serialization alongside `post`, `put`, and `delete`.
 
 ```coffeescript
 events = HTTP.patch 
   origin: "https://api.example.com"
-  target: "/users/1"
+  target: "/authors/1"
   content: { status: "active" }
 ```
 
 ### head
 $head: specifier \to reactor$
 
-Initiates an HTTP `head` request. This behaves exactly like a `get` request, but the server omits the response body, making it useful for checking headers or verifying resource existence.
+Initiates an HTTP `head` request. This behaves like a `get` request—checking preparation and write-queue readiness on `cache-miss`—while the server omits the response body, making it useful for checking headers or verifying resource existence.
 
 ```coffeescript
 events = HTTP.head 
   origin: "https://api.example.com"
-  target: "/users/1"
+  target: "/authors/1"
 ```
 
 ### options
@@ -126,8 +139,42 @@ Initiates an HTTP `options` request to describe the communication options availa
 ```coffeescript
 events = HTTP.options 
   origin: "https://api.example.com"
-  target: "/users/1"
+  target: "/authors/1"
 ```
+
+## WriteQueue
+
+The `WriteQueue` singleton coordinates per-origin write serialization and read/write barrier synchronization across all `Altair` instances in the runtime. Import it via `import { WriteQueue } from "@dashkite/altair"` or `import WriteQueue from "@dashkite/altair/queue"`.
+
+### isWrite
+$isWrite: method \to boolean$
+
+Returns `true` when `method` is a mutating HTTP method (`post`, `put`, `delete`, or `patch`, case-insensitive), and `false` otherwise.
+
+### extractOrigin
+$extractOrigin: specifier \to origin$
+
+Synchronously extracts and normalizes a preliminary RFC 6454 origin string from `specifier.origin`, `specifier.resource?.origin`, or an absolute `specifier.url`, returning `undefined` when the origin will only become known asynchronously during `Request.Builder` resolution.
+
+### extractRequestOrigin
+$extractRequestOrigin: request, fallback \to origin$
+
+Extracts the canonical origin string from a built Sublime `request` (`request.url` or `request.data`), returning `fallback` when unavailable.
+
+### begin
+$begin: origin \to handle$
+
+Registers a new write lifecycle handle in the `preparing` phase for `origin` (or in the global `unresolvedPreparing` set when `origin` is `undefined`), returning a handle with `finishPreparing`, `waitForTurn`, `completeNetwork`, `suspend`, `resume`, and `release` lifecycle methods.
+
+### waitForPrepared
+$waitForPrepared: origin \dashrightarrow \emptyset$
+
+Resolves once all currently `preparing` writes targeting `origin` (as well as any write whose preliminary origin has not yet been resolved) have completed `Request.Builder` construction and `cache.writethru`.
+
+### waitForIdle
+$waitForIdle: origin \dashrightarrow \emptyset$
+
+Resolves once `origin` has zero `preparing`, `draining`, or post-settlement grace-window writes in flight. Multiple concurrent reads awaiting `waitForIdle` wake simultaneously and execute in parallel.
 
 ## Reactor Events
 
@@ -136,27 +183,27 @@ The following section details the specific events that an Altair reactor may yie
 ### cache-hit
 `{ name: "cache-hit", scope: "request", request, response }`
 
-Yielded when a valid entry is found in the write-through cache before a network dispatch occurs.
+Yielded by read requests when a matching entry is found in the write-through cache after awaiting `WriteQueue.waitForPrepared`. Returns immediately without waiting for in-flight writes on the origin to finish their network round-trip.
 
 ### cache-miss
 `{ name: "cache-miss", scope: "request", request }`
 
-Yielded when no valid entry is found in the write-through cache, signaling that a network request is imminent.
+Yielded when no matching entry is found in the write-through cache, signaling that a network request is imminent. For write requests, `cache.writethru` has already completed before `cache-miss` is yielded; for read requests, `cache-miss` is yielded immediately before awaiting `WriteQueue.waitForIdle`.
 
 ### authenticate
 `{ name: "authenticate", scope: "request", challenges }`
 
-Yielded when a `401 Unauthorized` response is received. The consumer should return `true` to the generator if authentication was handled and the request should be retried.
+Yielded when a `401 Unauthorized` response is received and retry budget remains. Before yielding `authenticate`, an in-flight write suspends itself from the active `WriteQueue` so concurrent authentication flows and reads on the same origin never deadlock; if the consumer resumes the generator with `true`, the write re-acquires a FIFO write turn before re-dispatching.
 
 ### retry
 `{ name: "retry", scope: "request", request }`
 
-Yielded immediately before any retry attempt, including authentication rebuilds, offline backoff attempts, or HTTP protocol retries.
+Yielded immediately before any retry attempt, including authentication rebuilds, offline backoff attempts (which also suspend active writes during backoff sleep), or transient HTTP protocol retries (`429`, `503`, `504`, during which an active write retains its head-of-queue slot).
 
 ### error
 `{ name, scope: "request", error }`
 
-Yielded when an unrecoverable internal error occurs, such as an invalid URL or a network failure while offline. The `name` is the normalized error message.
+Yielded when an unrecoverable internal error occurs, such as an invalid URL or a network failure while online. The `name` is the normalized error message.
 
 ### success
 `{ name: "success", scope: "response", request, response }`
@@ -166,9 +213,15 @@ Yielded when a successful HTTP response (2xx) is received and processed.
 ### failure
 `{ name: "failure", scope: "response", request, response }`
 
-Yielded when a failure HTTP response (non-2xx) is received that was not handled by retries, or for fatal pre-dispatch errors.
+Yielded when a failure HTTP response (non-2xx) is received that was not handled by retries, or in `scope: "request"` for fatal pre-dispatch and network errors.
 
 ### [status]
 `{ name, scope: "response", request, response }`
 
 Yielded for every received response, where `name` is the normalized Sublime response description (e.g., `ok`, `not-found`, `created`).
+
+## Related Documentation
+
+- [Recipes](recipes.md)
+- [Technical Notes](technical-notes.md)
+- [Testing Guide](testing.md)

@@ -31,7 +31,7 @@ export default ( context ) ->
 
   try
 
-    await Server.start [ "api" ]
+    await Server.start [ "api", "api-queue", "api-other" ]
 
     for name, scenario of parallel
       results.push test name, scenario context
@@ -47,7 +47,7 @@ export default ( context ) ->
     throw error
 
   finally
-    await Server.stop [ "api" ]
+    await Server.stop [ "api", "api-queue", "api-other" ]
 
   results
   

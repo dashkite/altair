@@ -8,11 +8,22 @@ api.use cors
   origin: true
   methods: [ "GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS" ]
   allowedHeaders: [ "authorization", "content-type", "accept" ]
-  exposedHeaders: [ "location", "www-authenticate" ]
+  exposedHeaders: [ "location", "www-authenticate", "retry-after" ]
 
 vendorType = "application/vnd.dashkite.com.post+json;charset=utf8;version=1.0.0"
 posts = new Map
 vendors = new Map
+queueBoxes = new Map
+
+getQueueBox = ( boxId ) ->
+  box = queueBoxes.get boxId
+  unless box?
+    box =
+      items: new Map
+      log: []
+      flakeyCounts: new Map
+    queueBoxes.set boxId, box
+  box
 
 api
   .use express.json()
@@ -270,5 +281,109 @@ api
         .send JSON.stringify record
     else
       response.status( 404 ).send()
+
+  .get "/queue/boxes/:box/items", ( request, response ) ->
+    box = getQueueBox request.params.box
+    box.log.push "get:collection"
+    response
+      .status 200
+      .json
+        items: Array.from box.items.values()
+        log: [ box.log... ]
+
+  .get "/queue/boxes/:box/items/:id", ( request, response ) ->
+    box = getQueueBox request.params.box
+    { id } = request.params
+    box.log.push "get:#{ id }"
+    if ( record = box.items.get id )?
+      response
+        .status 200
+        .json record
+    else
+      response.status( 404 ).send()
+
+  .post "/queue/boxes/:box/items", ( request, response ) ->
+    box = getQueueBox request.params.box
+    delay = parseInt ( request.query.delay ? "0" )
+    id = request.body?.id ? "item-#{ box.items.size + 1 }"
+    box.log.push "post:start"
+    await sleep delay if delay > 0
+    record = { request.body..., id }
+    box.items.set id, record
+    box.log.push "post:end"
+    response
+      .status 201
+      .set "location", "/queue/boxes/#{ request.params.box }/items/#{ id }"
+      .json record
+
+  .put "/queue/boxes/:box/items/:id", ( request, response ) ->
+    box = getQueueBox request.params.box
+    { id } = request.params
+    delay = parseInt ( request.query.delay ? "0" )
+    box.log.push "put:start"
+    await sleep delay if delay > 0
+    previous = box.items.get( id ) ? {}
+    record = { previous..., request.body..., id }
+    box.items.set id, record
+    box.log.push "put:end"
+    response
+      .status 200
+      .json record
+
+  .delete "/queue/boxes/:box/items/:id", ( request, response ) ->
+    box = getQueueBox request.params.box
+    { id } = request.params
+    delay = parseInt ( request.query.delay ? "0" )
+    box.log.push "delete:start"
+    await sleep delay if delay > 0
+    box.items.delete id
+    box.log.push "delete:end"
+    response.status( 204 ).send()
+
+  .put "/queue/boxes/:box/protected/:id", ( request, response ) ->
+    box = getQueueBox request.params.box
+    { id } = request.params
+    if request.headers.authorization == "writetoken queue-secret"
+      box.log.push "protected:ok"
+      record = { request.body..., id }
+      box.items.set id, record
+      response
+        .status 200
+        .json record
+    else
+      box.log.push "protected:401"
+      response
+        .status 401
+        .set "www-authenticate", 'writetoken realm="queue"'
+        .send()
+
+  .post "/queue/boxes/:box/flakey-items", ( request, response ) ->
+    box = getQueueBox request.params.box
+    delay = parseInt ( request.query.delay ? "0" )
+    count = ( box.flakeyCounts.get( "post" ) ? 0 ) + 1
+    box.flakeyCounts.set "post", count
+    await sleep delay if delay > 0
+    if count == 1
+      box.log.push "post:503"
+      response
+        .status 503
+        .set "retry-after", "0.05"
+        .send()
+    else
+      id = request.body?.id ? "flakey-1"
+      record = { request.body..., id }
+      box.items.set id, record
+      box.log.push "post:201"
+      response
+        .status 201
+        .set "location", "/queue/boxes/#{ request.params.box }/items/#{ id }"
+        .json record
+
+  .get "/queue/delay-get/:ms/:id", ( request, response ) ->
+    delay = parseInt request.params.ms
+    await sleep delay if delay > 0
+    response
+      .status 200
+      .json id: request.params.id
 
 export default api
