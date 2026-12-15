@@ -14,7 +14,7 @@ pug:
 
 atlas:
   build: ./build/browser
-  target: []
+  target: ./build/browser/test/index.html
   entries:
     - ./build/browser/test/browser.js
 

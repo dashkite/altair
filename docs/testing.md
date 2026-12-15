@@ -14,7 +14,7 @@ The test suite is partitioned into two main groups to ensure reliability and per
 Altair is a universal module, and its test suite is designed to run in both Node.js and the browser to ensure consistent behavior across environments.
 
 - **Node.js**: Tests run using the standard `Amen` runner. A global `fetch` and `CacheStorage` implementation (via `undici` in `@dashkite/altair/install`) and a mock `navigator` object are provided to simulate the browser environment, while `test/scenarios/fallback-cache.coffee` additionally verifies the built-in in-memory `Map` fallback when `globalThis.caches` is absent.
-- **Browser**: Tests are executed in a headless Chromium instance using [Mimic](https://github.com/dashkite/mimic). This ensures that Altair correctly handles browser-specific APIs and behaviors (such as native `CacheStorage` and cross-origin `fetch` coordination).
+- **Browser**: Tests are executed unbundled as native ES modules in a headless Chromium instance using [Mimic](https://github.com/dashkite/mimic) and `@dashkite/genie-atlas`'s local workspace module server (`process.env.ATLAS_URL`, with `<script type="importmap">` injected into `build/browser/test/index.html`). This ensures that Altair correctly handles browser-specific APIs, unbundled ES module resolution, and native `CacheStorage` / cross-origin `fetch` coordination.
 
 The `test/index.coffee` runner orchestrates both environments, running the Node suite first followed by the browser suite, and provisions isolated local Express origins (`origin`, `queueOrigin`, and `otherOrigin`) so per-origin FIFO write queue and cross-origin isolation scenarios execute deterministically without cross-talk.
 
