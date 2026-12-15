@@ -5,7 +5,7 @@ import unauthorized from "./unauthorized"
 import retries from "./retries"
 import caching from "./caching"
 import sublimeErrors from "./sublime-errors"
-import writeQueue from "./write-queue"
+import requestQueue from "./request-queue"
 import fallbackCache from "./fallback-cache"
 import offline from "./offline"
 
@@ -18,7 +18,7 @@ export default ->
     "retries": retries
     "caching": caching
     "sublime-errors": sublimeErrors
-    "write-queue": writeQueue
+    "request-queue": requestQueue
   sequential:
     "fallback-cache": fallbackCache
     "offline": offline

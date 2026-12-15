@@ -21,7 +21,7 @@ The `test/index.coffee` runner orchestrates both environments, running the Node 
 ### Directory Structure
 
 - `test/index.coffee`: The top-level runner responsible for starting the multi-origin test servers and orchestrating the Node and Browser runs.
-- `test/scenarios/`: Contains the individual scenario groups (e.g., `caching.coffee`, `write-queue.coffee`, `fallback-cache.coffee`, `retries.coffee`).
+- `test/scenarios/`: Contains the individual scenario groups (e.g., `caching.coffee`, `request-queue.coffee`, `fallback-cache.coffee`, `retries.coffee`).
 - `test/scenarios/helpers.coffee`: Centralizes shared testing utilities.
 - `test/server/`: Dedicated Express server routes used for simulated network responses, delayed writes, transient HTTP errors, and server-side request arrival/completion logs.
 

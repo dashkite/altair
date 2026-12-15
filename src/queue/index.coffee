@@ -5,10 +5,10 @@ WRITE_METHODS = new Set [
   "patch"
 ]
 
-# Microtask grace window after a write settles before releasing waiting
-# cache-miss reads, allowing chained writes (such as a follow-up PUT
-# initiated inside EventCoroutine `.when("created")` / `.when("success")`
-# or immediately after `await co.start()`) to enter `preparing` first.
+# Microtask handoff window after a write settles before draining `reads`,
+# allowing chained writes (such as a follow-up PUT initiated inside
+# EventCoroutine `.when("created")` / `.when("success")`) to enter `writes`
+# ahead of queued `cache-miss` reads.
 GRACE_MICROTASK_TICKS = 8
 
 parseOrigin = ( value ) ->
@@ -56,7 +56,7 @@ deferMicrotasks = ( ticks, fn ) ->
 
 origins = new Map
 unresolvedPreparing = new Set
-unresolvedWaiters = []
+unresolvedBeforeCache = []
 nextSeq = 0
 
 getOriginQueue = ( origin ) ->
@@ -65,33 +65,35 @@ getOriginQueue = ( origin ) ->
     q =
       origin: origin
       preparing: new Set
-      preparedWaiters: []
-      entries: []
-      releasingCount: 0
-      idleWaiters: []
+      beforeCache: []
+      writes: []
+      reads: []
+      graceCount: 0
     origins.set origin, q
   q
 
+isQueueEmpty = ( q ) ->
+  q.preparing.size == 0 &&
+    q.beforeCache.length == 0 &&
+    q.writes.length == 0 &&
+    q.reads.length == 0 &&
+    q.graceCount == 0
+
 cleanupOriginQueue = ( q ) ->
-  if q.preparing.size == 0 &&
-     q.preparedWaiters.length == 0 &&
-     q.entries.length == 0 &&
-     q.releasingCount == 0 &&
-     q.idleWaiters.length == 0
-    origins.delete q.origin
+  origins.delete q.origin if isQueueEmpty q
   return
 
-insertOrdered = ( entries, handle ) ->
-  index = entries.findIndex ( entry ) -> entry.order > handle.order
+insertWriteOrdered = ( writes, handle ) ->
+  index = writes.findIndex ( entry ) -> entry.order > handle.order
   if index == -1
-    entries.push handle
+    writes.push handle
   else
-    entries.splice index, 0, handle
+    writes.splice index, 0, handle
   return
 
-removeEntry = ( entries, handle ) ->
-  index = entries.indexOf handle
-  entries.splice index, 1 if index >= 0
+removeItem = ( list, target ) ->
+  index = list.indexOf target
+  list.splice index, 1 if index >= 0
   return
 
 hasEarlierUnresolved = ( order ) ->
@@ -99,114 +101,126 @@ hasEarlierUnresolved = ( order ) ->
     return true if entry.order < order
   false
 
-flushWaiters = ( list ) ->
-  if list.length > 0
-    waiters = list.splice 0
-    waiter() for waiter in waiters
+flushCallbacks = ( list ) ->
+  while list.length > 0
+    callback = list.shift()
+    callback()
   return
 
-isOriginIdle = ( q ) ->
-  q.preparing.size == 0 &&
-  q.entries.length == 0 &&
-  q.releasingCount == 0 &&
-  unresolvedPreparing.size == 0
+drainReadQueue = ( q ) ->
+  while q.reads.length > 0
+    entry = q.reads.shift()
+    if entry.queued
+      entry.queued = false
+      entry.resolve()
+  return
 
-canRunNow = ( q, handle ) ->
-  q.entries[ 0 ] == handle &&
-  handle.phase == "draining" &&
-  !hasEarlierUnresolved handle.order
+canFlushBeforeCache = ( q ) ->
+  q.preparing.size == 0 && unresolvedPreparing.size == 0
 
+hasWriteActivity = ( q ) ->
+  q.preparing.size > 0 ||
+    q.writes.length > 0 ||
+    q.graceCount > 0 ||
+    unresolvedPreparing.size > 0
+
+canRunHeadWrite = ( head ) ->
+  head? &&
+    ( head.phase == "queued" || head.phase == "active" ) &&
+    !( hasEarlierUnresolved head.order )
+
+# Single per-origin scheduler:
+# 1. Flush any readers waiting solely on local `Cache.writethru` preparation.
+# 2. If `writes` has a ready head entry, dispatch it serially (FIFO, 1 at a time).
+# 3. Otherwise, once `writes` (and any chained-write grace window) is empty,
+#    drain `reads` concurrently in FIFO order.
 pump = ( q ) ->
-  head = q.entries[ 0 ]
-  if head? && canRunNow( q, head ) && head.turnResolver?
+  flushCallbacks q.beforeCache if canFlushBeforeCache q
+  head = q.writes[ 0 ]
+  if ( canRunHeadWrite head ) && head.turnResolver?
+    head.phase = "active"
     resolver = head.turnResolver
     head.turnResolver = null
     resolver()
-  return
-
-checkOriginIdle = ( q ) ->
-  if isOriginIdle q
-    flushWaiters q.idleWaiters
+  else unless hasWriteActivity q
+    drainReadQueue q
     cleanupOriginQueue q
   return
 
-checkAllOriginsAfterUnresolved = ->
-  if unresolvedPreparing.size == 0
-    flushWaiters unresolvedWaiters
+pumpAll = ->
+  flushCallbacks unresolvedBeforeCache if unresolvedPreparing.size == 0
   for q in Array.from origins.values()
     pump q
-    if q.preparing.size == 0 && unresolvedPreparing.size == 0
-      flushWaiters q.preparedWaiters
-    checkOriginIdle q
   return
 
-begin = ( preliminaryOrigin ) ->
+beginWrite = ( preliminaryOrigin ) ->
   seq = ++nextSeq
   handle =
+    isWrite: true
     seq: seq
     order: seq
     origin: preliminaryOrigin
     phase: "preparing"
-    holdingIdle: false
+    holdingGrace: false
     turnResolver: null
 
-    finishPreparing: ( resolvedOrigin ) ->
+    beforeCache: -> Promise.resolve()
+
+    ready: ( request ) ->
       return unless handle.phase == "preparing"
-      if resolvedOrigin? && handle.origin == resolvedOrigin
+      resolvedOrigin = extractRequestOrigin request, handle.origin
+      oldOrigin = handle.origin
+      handle.origin = resolvedOrigin
+      handle.phase = "queued"
+
+      if resolvedOrigin? && oldOrigin == resolvedOrigin
         q = getOriginQueue resolvedOrigin
         q.preparing.delete handle
-        handle.phase = "draining"
-        if q.preparing.size == 0 && unresolvedPreparing.size == 0
-          flushWaiters q.preparedWaiters
         pump q
       else
-        oldOrigin = handle.origin
-        handle.origin = resolvedOrigin
-        handle.phase = "draining"
-
         if resolvedOrigin?
           newQ = getOriginQueue resolvedOrigin
-          insertOrdered newQ.entries, handle
+          insertWriteOrdered newQ.writes, handle
 
         if oldOrigin?
           if ( oldQ = origins.get oldOrigin )?
             oldQ.preparing.delete handle
-            removeEntry oldQ.entries, handle
-            if oldQ.preparing.size == 0 && unresolvedPreparing.size == 0
-              flushWaiters oldQ.preparedWaiters
+            removeItem oldQ.writes, handle
             pump oldQ
-            checkOriginIdle oldQ
         else
           unresolvedPreparing.delete handle
-          checkAllOriginsAfterUnresolved()
+          pumpAll()
 
         pump newQ if newQ?
       return
 
-    waitForTurn: ->
-      return Promise.resolve() unless handle.origin? && handle.phase == "draining"
+    turn: ->
+      return Promise.resolve() unless handle.origin?
+      return Promise.resolve() unless handle.phase in [ "queued", "active" ]
       q = getOriginQueue handle.origin
-      if canRunNow q, handle
+      if q.writes[ 0 ] == handle && ( canRunHeadWrite handle )
+        handle.phase = "active"
         Promise.resolve()
       else
         new Promise ( resolve ) ->
           handle.turnResolver = resolve
+          return
 
-    completeNetwork: ->
-      return unless handle.phase == "draining"
+    complete: ->
+      return unless handle.phase in [ "queued", "active" ]
       if handle.origin? && ( q = origins.get handle.origin )?
-        unless handle.holdingIdle
-          q.releasingCount++
-          handle.holdingIdle = true
+        unless handle.holdingGrace
+          q.graceCount += 1
+          handle.holdingGrace = true
         handle.phase = "completing"
-        removeEntry q.entries, handle
+        removeItem q.writes, handle
         pump q
       else
         handle.phase = "completing"
       return
 
     suspend: ->
-      return if handle.phase == "released" || handle.phase == "suspended" || handle.phase == "completing"
+      return if handle.phase in [ "released", "suspended", "completing" ]
       oldOrigin = handle.origin
       handle.phase = "suspended"
       if handle.turnResolver?
@@ -216,31 +230,27 @@ begin = ( preliminaryOrigin ) ->
       if oldOrigin?
         if ( q = origins.get oldOrigin )?
           q.preparing.delete handle
-          removeEntry q.entries, handle
-          if q.preparing.size == 0 && unresolvedPreparing.size == 0
-            flushWaiters q.preparedWaiters
+          removeItem q.writes, handle
           pump q
-          checkOriginIdle q
-      else
-        if unresolvedPreparing.delete handle
-          checkAllOriginsAfterUnresolved()
+      else if unresolvedPreparing.delete handle
+        pumpAll()
       return
 
     resume: ->
       return unless handle.phase == "suspended"
       handle.order = ++nextSeq
-      handle.phase = "draining"
+      handle.phase = "queued"
       if handle.origin?
         q = getOriginQueue handle.origin
-        insertOrdered q.entries, handle
+        insertWriteOrdered q.writes, handle
         pump q
       return
 
     release: ->
       return if handle.phase == "released"
       prevPhase = handle.phase
-      wasHoldingIdle = handle.holdingIdle
-      handle.holdingIdle = false
+      wasHoldingGrace = handle.holdingGrace
+      handle.holdingGrace = false
       oldOrigin = handle.origin
       handle.phase = "released"
       if handle.turnResolver?
@@ -250,71 +260,106 @@ begin = ( preliminaryOrigin ) ->
 
       if oldOrigin?
         if ( q = origins.get oldOrigin )?
-          wasPreparing = q.preparing.delete handle
-          wasQueued = q.entries.includes handle
-          removeEntry q.entries, handle
-          if wasPreparing && q.preparing.size == 0 && unresolvedPreparing.size == 0
-            flushWaiters q.preparedWaiters
+          q.preparing.delete handle
+          removeItem q.writes, handle
           pump q
-          if wasHoldingIdle
+          if wasHoldingGrace
             deferMicrotasks GRACE_MICROTASK_TICKS, ->
-              q.releasingCount--
-              checkOriginIdle q
-          else if wasQueued || prevPhase == "draining"
-            q.releasingCount++
+              q.graceCount -= 1
+              pump q
+          else if prevPhase == "active"
+            q.graceCount += 1
             deferMicrotasks GRACE_MICROTASK_TICKS, ->
-              q.releasingCount--
-              checkOriginIdle q
-          else
-            checkOriginIdle q
-      else
-        if unresolvedPreparing.delete handle
-          checkAllOriginsAfterUnresolved()
+              q.graceCount -= 1
+              pump q
+      else if unresolvedPreparing.delete handle
+        pumpAll()
       return
 
   if preliminaryOrigin?
     q = getOriginQueue preliminaryOrigin
     q.preparing.add handle
-    insertOrdered q.entries, handle
+    insertWriteOrdered q.writes, handle
   else
     unresolvedPreparing.add handle
 
   handle
 
-waitForUnresolved = ->
-  return Promise.resolve() if unresolvedPreparing.size == 0
-  new Promise ( resolve ) ->
-    unresolvedWaiters.push resolve
+beginRead = ( preliminaryOrigin ) ->
+  handle =
+    isWrite: false
+    origin: preliminaryOrigin
+    pendingRead: null
 
-waitForPrepared = ( origin ) ->
-  await waitForUnresolved() if unresolvedPreparing.size > 0
-  return unless origin?
-  while ( q = origins.get origin )? && ( q.preparing.size > 0 || unresolvedPreparing.size > 0 )
-    if unresolvedPreparing.size > 0
-      await waitForUnresolved()
-    else
-      await new Promise ( resolve ) ->
-        q.preparedWaiters.push resolve
-  return
+    beforeCache: ( request ) ->
+      handle.origin = extractRequestOrigin request, handle.origin
+      if unresolvedPreparing.size > 0
+        await new Promise ( resolve ) ->
+          unresolvedBeforeCache.push resolve
+          return
+      if handle.origin? &&
+          ( q = origins.get handle.origin )? &&
+          q.preparing.size > 0
+        await new Promise ( resolve ) ->
+          q.beforeCache.push resolve
+          return
+      return
 
-waitForIdle = ( origin ) ->
-  await waitForUnresolved() if unresolvedPreparing.size > 0
-  return unless origin?
-  while ( q = origins.get origin )? && !isOriginIdle q
-    if unresolvedPreparing.size > 0
-      await waitForUnresolved()
-    else
-      await new Promise ( resolve ) ->
-        q.idleWaiters.push resolve
-  return
+    ready: ( request ) ->
+      handle.origin = extractRequestOrigin request, handle.origin
+      return
 
-WriteQueue = {
+    turn: ->
+      return Promise.resolve() unless handle.origin?
+      existingQ = origins.get handle.origin
+      if ( !existingQ? ) && ( unresolvedPreparing.size == 0 )
+        return Promise.resolve()
+      q = existingQ ? ( getOriginQueue handle.origin )
+      unless hasWriteActivity q
+        cleanupOriginQueue q
+        return Promise.resolve()
+      new Promise ( resolve ) ->
+        entry = { resolve, queued: true }
+        handle.pendingRead = entry
+        q.reads.push entry
+        return
+
+    complete: -> return
+    suspend: -> return
+    resume: -> return
+
+    release: ->
+      if handle.pendingRead?.queued && handle.origin?
+        handle.pendingRead.queued = false
+        if ( q = origins.get handle.origin )?
+          removeItem q.reads, handle.pendingRead
+          cleanupOriginQueue q
+      handle.pendingRead = null
+      return
+
+  handle
+
+begin = ( specifier ) ->
+  preliminaryOrigin = extractOrigin specifier
+  if isWrite specifier?.method
+    beginWrite preliminaryOrigin
+  else
+    beginRead preliminaryOrigin
+
+inspect = ( origin ) ->
+  q = if origin? then origins.get origin else undefined
+  preparing: q?.preparing.size ? 0
+  writes: q?.writes.length ? 0
+  reads: q?.reads.length ? 0
+  graceCount: q?.graceCount ? 0
+  unresolvedPreparing: unresolvedPreparing.size
+
+Queue = {
   isWrite
   extractOrigin
   extractRequestOrigin
   begin
-  waitForPrepared
-  waitForIdle
+  inspect
 }
 
-export default WriteQueue
+export default Queue

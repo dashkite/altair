@@ -1,9 +1,9 @@
 import request from "./request"
-import WriteQueue from "./queue"
+import Queue from "./queue"
 
 class Altair
 
-  @queue: WriteQueue
+  @queue: Queue
 
   @make: -> new @
 
@@ -25,5 +25,5 @@ class Altair
 
   options: ( specifier ) -> @request { method: "options", specifier... }
 
-export { WriteQueue }
+export { Queue }
 export default Altair

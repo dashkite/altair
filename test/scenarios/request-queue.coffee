@@ -5,7 +5,7 @@ import EventCoroutine from "@dashkite/reactive/event-coroutine"
 import Registry from "@dashkite/registry"
 import Sierra from "@dashkite/sierra"
 import Sublime from "@dashkite/sublime"
-import Altair, { WriteQueue } from "@dashkite/altair"
+import Altair, { Queue } from "@dashkite/altair"
 import { Address, HTTP, subtest, advance } from "./helpers"
 
 export default ({ origin, queueOrigin, otherOrigin }) ->
@@ -14,7 +14,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
   otherOrigin ?= origin
 
   # Separate Altair instance (mirroring Broadway + query-parameterized Altair
-  # clients in the same runtime) to verify module-shared WriteQueue & cache.
+  # clients in the same runtime) to verify module-shared Queue & cache.
   secondaryHTTP = Altair
     .make()
     .use Sublime.make()
@@ -78,7 +78,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
 
     step "in-flight put + immediate get to same URL yields instant cache-hit", ->
 
-      assert.equal Altair.queue, WriteQueue
+      assert.equal Altair.queue, Queue
 
       box = Address.make()
       id = Address.make()
@@ -92,8 +92,8 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         content: { id, title: "Optimistic Edit" }
 
       # Immediate GET on the exact same URL (zero sleep) must await only
-      # Phase 1 `preparing` (< 1ms) and hit the synthetic write-through entry
-      # without waiting for the 250ms network PUT to finish.
+      # local `writethru` preparation (< 1ms) and hit the synthetic entry
+      # without entering the network `reads` queue or waiting on the 250ms PUT.
       startedAt = Date.now()
       getEvents = HTTP.get
         origin: queueOrigin
@@ -133,7 +133,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
       assert.equal 1, collection.items.length
       assert.equal "Optimistic Edit", collection.items[ 0 ].title
 
-    step "in-flight delete and post hold same-origin collection get until settled", ->
+    step "in-flight delete and post queue same-origin reads in reads queue until writes drain", ->
 
       # Part A: In-flight DELETE + immediate GET to collection URL across two Altair clients
       boxDelete = Address.make()
@@ -272,7 +272,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         "get:collection"
       ], stateB.log
 
-    step "chained write inside created and success handlers holds waiting get", ->
+    step "chained write inside created and success handlers holds queued reads", ->
 
       # Case A: Follow-up PUT initiated and fire-and-forget queued inside `.when("created")`
       boxCreated = Address.make()
@@ -362,7 +362,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         "get:collection"
       ], successPayload.log
 
-    step "401 authenticate suspends write without blocking concurrent same-origin reads or writes", ->
+    step "401 authenticate suspends write and immediately drains queued reads", ->
 
       writeToken = undefined
       box = Address.make()
@@ -395,7 +395,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
       assert.deepEqual [ "cache-miss", "created", "success" ],
         concurrentPost.map ({ name }) -> name
 
-      # Supply credentials and resume `protectedWrite` cleanly through the queue
+      # Supply credentials and resume `protectedWrite` cleanly through `writes`
       writeToken = "queue-secret"
       await advance protectedWrite, name: "retry", next: true
       { value: { response: protectedResponse } } = await advance protectedWrite, "ok"
@@ -418,7 +418,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         "get:collection"
       ], finalSnapshot.log
 
-    step "transient 503 retry retains queue head and cancelled or unstarted writes never leak", ->
+    step "transient 503 retry retains queue head and cancelled reads or writes never leak", ->
 
       box = Address.make()
       flakeyId = Address.make()
@@ -429,25 +429,95 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         target: "/queue/boxes/#{ box }/items/unstarted"
         content: { id: "unstarted" }
 
+      assert.deepEqual {
+        preparing: 0
+        writes: 0
+        reads: 0
+        graceCount: 0
+        unresolvedPreparing: 0
+      }, ( Queue.inspect queueOrigin )
+
       # Started write generator cancelled via `.return()` must release its slot
-      cancelled = HTTP.delete
+      cancelledWrite = HTTP.delete
         origin: queueOrigin
         target: "/queue/boxes/#{ box }/items/cancelled"
         query: { delay: "200" }
 
-      await advance cancelled, "cache-miss"
-      await cancelled.return()
+      await advance cancelledWrite, "cache-miss"
+      await cancelledWrite.return()
 
-      # Transient 503 write retains queue head across retry so concurrent GET waits
+      # Queued reads sit in `reads` while a write is active,cancelled generators
+      # at `yield` clean up immediately, and `readHandle.release()` splices an
+      # enqueued read directly out of `reads`.
+      activePost = collect HTTP.post
+        origin: queueOrigin
+        target: "/queue/boxes/#{ box }/items"
+        query: { delay: "180" }
+        content: { id: Address.make(), title: "Holding Reads" }
+
+      cancelledAtYield = HTTP.get
+        origin: queueOrigin
+        target: "/queue/boxes/#{ box }/items"
+
+      queuedRead1 = HTTP.get
+        origin: queueOrigin
+        target: "/queue/boxes/#{ box }/items"
+
+      queuedRead2 = secondaryHTTP.get
+        origin: queueOrigin
+        target: "/queue/boxes/#{ box }/items"
+
+      await advance cancelledAtYield, "cache-miss"
+      await cancelledAtYield.return()
+
+      await advance queuedRead1, "cache-miss"
+      await advance queuedRead2, "cache-miss"
+
+      # Step both read generators into `await handle.turn()` so both enqueue in `reads`
+      read1Next = queuedRead1.next()
+      read2Next = queuedRead2.next()
+      await sleep 20
+
+      midState = Queue.inspect queueOrigin
+      assert.equal 1, midState.writes
+      assert.equal 2, midState.reads
+
+      # Direct handle enqueue + early release splices cleanly out of `reads`
+      directReadHandle = Queue.begin { method: "get", origin: queueOrigin }
+      _directTurn = directReadHandle.turn()
+      assert.equal 3, ( Queue.inspect queueOrigin ).reads
+      directReadHandle.release()
+      assert.equal 2, ( Queue.inspect queueOrigin ).reads
+
+      [ _, firstOk1, firstOk2 ] = await Promise.all [
+        activePost
+        read1Next
+        read2Next
+      ]
+      assert.equal "ok", firstOk1.value?.name
+      assert.equal "ok", firstOk2.value?.name
+      await advance queuedRead1, [ "success", "done" ]
+      await advance queuedRead2, [ "success", "done" ]
+
+      assert.deepEqual {
+        preparing: 0
+        writes: 0
+        reads: 0
+        graceCount: 0
+        unresolvedPreparing: 0
+      }, ( Queue.inspect queueOrigin )
+
+      # Transient 503 write retains queue head across retry so queued GET waits
+      boxFlakey = Address.make()
       flakeyPost = collect HTTP.post
         origin: queueOrigin
-        target: "/queue/boxes/#{ box }/flakey-items"
+        target: "/queue/boxes/#{ boxFlakey }/flakey-items"
         query: { delay: "20" }
         content: { id: flakeyId, title: "Recovered After 503" }
 
       waitingGet = collect secondaryHTTP.get
         origin: queueOrigin
-        target: "/queue/boxes/#{ box }/items"
+        target: "/queue/boxes/#{ boxFlakey }/items"
 
       [ postEvents, getEvents ] = await Promise.all [
         flakeyPost
@@ -466,7 +536,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         "get:collection"
       ], snapshot.log
 
-    step "cross-origin isolation, parallel same-origin reads, and deferred origin resolution", ->
+    step "cross-origin isolation, parallel read-queue draining, and deferred origin resolution", ->
 
       boxA = Address.make()
       boxB = Address.make()
@@ -498,18 +568,26 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
 
       await slowOriginAWrite
 
-      # 2. Multiple concurrent GETs on the same origin execute in parallel
-      parallelReadStart = Date.now()
+      # 2. Multiple reads queued behind an active write drain concurrently in parallel
+      holdWrite = collect HTTP.post
+        origin: queueOrigin
+        target: "/queue/boxes/#{ Address.make() }/items"
+        query: { delay: "80" }
+        content: { title: "Hold Before Parallel Drain" }
+
+      drainStart = Date.now()
       readResults = await Promise.all [
+        holdWrite
         collect HTTP.get { origin: queueOrigin, target: "/queue/delay-get/110/r1" }
         collect HTTP.get { origin: queueOrigin, target: "/queue/delay-get/110/r2" }
         collect secondaryHTTP.get { origin: queueOrigin, target: "/queue/delay-get/110/r3" }
       ]
-      parallelReadElapsed = Date.now() - parallelReadStart
+      drainElapsed = Date.now() - drainStart
 
-      assert.equal 3, readResults.length
-      assert parallelReadElapsed < 280,
-        "expected 3x110ms parallel GETs to complete concurrently (< 280ms), took #{ parallelReadElapsed }ms"
+      assert.equal 4, readResults.length
+      # 80ms write + 110ms parallel reads (~190ms) vs 80ms + 330ms serial (410ms)
+      assert drainElapsed < 350,
+        "expected queued reads to drain concurrently after write (< 350ms), took #{ drainElapsed }ms"
 
       # 3. Deferred origin (`preliminaryOrigin == undefined`) protects concurrent reads
       boxDeferred = Address.make()

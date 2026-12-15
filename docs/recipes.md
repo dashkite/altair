@@ -55,7 +55,7 @@ start do ->
 
 To create a new resource where the server determines the final identifier, you should dispatch a `post` request.
 
-Because `post` operations are not strictly idempotent and do not imply a specific cache location, Altair dispatches them directly to the network without populating the local write-through cache, while serializing them through the per-origin `WriteQueue` ahead of subsequent same-origin writes and `cache-miss` reads.
+Because `post` operations are not strictly idempotent and do not imply a specific cache location, Altair dispatches them directly to the network without populating the local write-through cache, while serializing them through the per-origin `writes` queue ahead of subsequent same-origin writes and queued `reads`.
 
 ```coffeescript
 import { start } from "@dashkite/river"
@@ -113,13 +113,13 @@ if value.name == "cache-hit"
 
 To ensure a newly created entity and a follow-up relationship write both settle before a collection view refreshes—even across separate `Altair` instances in the same runtime—you can chain the follow-up mutation inside an `EventCoroutine` handler.
 
-Because `WriteQueue` is shared at the module level per origin (just like the `"altair"` cache store), a resource client and a separate query client automatically share FIFO write serialization. When a `post` completes on the network, Altair allows the chained follow-up `put` to run immediately while keeping a short post-settlement microtask grace window active so concurrent `cache-miss` `get` requests wait until both writes complete.
+Because `Queue` is shared at the module level per origin (just like the `"altair"` cache store), a resource client and a separate query client automatically share per-origin `writes` and `reads` queues. When a `post` completes on the network, Altair allows the chained follow-up `put` to run immediately while keeping a short post-settlement microtask handoff window active so concurrent `cache-miss` `get` requests sit in `reads` and drain together once both writes complete.
 
 ```coffeescript
 import EventCoroutine from "@dashkite/reactive/event-coroutine"
 import { collect } from "@dashkite/river"
 
-# Separate Altair instances in the same runtime share the same WriteQueue
+# Separate Altair instances in the same runtime share the same Queue
 createAndLink = EventCoroutine
   .make HTTP.post
     origin: "https://api.example.com"
@@ -196,7 +196,7 @@ if results.find ( e ) -> e.name == "failure"
 
 To orchestrate complex authentication flows, you can pause the reactor when it yields an authentication challenge, fetch credentials, and then resume the request.
 
-When a server returns a `401 Unauthorized`, Altair pauses and yields an `authenticate` event (temporarily suspending active writes from the per-origin `WriteQueue` so authentication endpoints and concurrent reads on the same origin never block). Using an event coroutine, you can intercept this specific event, asynchronously gather the required credentials, and signal Altair to rebuild the request and retry.
+When a server returns a `401 Unauthorized`, Altair pauses and yields an `authenticate` event (temporarily suspending active writes from the per-origin `writes` queue and draining queued `reads` so authentication endpoints and concurrent reads on the same origin never block). Using an event coroutine, you can intercept this specific event, asynchronously gather the required credentials, and signal Altair to rebuild the request and retry.
 
 ```coffeescript
 import EventCoroutine from "@dashkite/reactive/event-coroutine"

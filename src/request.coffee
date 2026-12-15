@@ -1,7 +1,7 @@
 import * as Fn from "@dashkite/joy/function"
 import convert from "@dashkite/sublime/convert"
 import cache from "./cache"
-import WriteQueue from "./queue"
+import Queue from "./queue"
 import * as Retry from "@dashkite/retry"
 
 Normalize =
@@ -47,10 +47,7 @@ request = ( sublime ) ->
         authenticated
       } = lifecycle ) ->
 
-        isWrite = WriteQueue.isWrite specifier?.method
-        preliminaryOrigin = WriteQueue.extractOrigin specifier
-        writeHandle = if isWrite then WriteQueue.begin preliminaryOrigin else undefined
-        resolvedOrigin = preliminaryOrigin
+        handle = Queue.begin specifier
         writethruApplied = false
 
         try
@@ -62,12 +59,10 @@ request = ( sublime ) ->
               .make specifier
               .get()
 
-            resolvedOrigin = WriteQueue.extractRequestOrigin request, preliminaryOrigin
+            unless handle.isWrite
+              await handle.beforeCache request
 
-            unless isWrite
-              await WriteQueue.waitForPrepared resolvedOrigin
-
-            if !isWrite && ( response = await cache.match request )?
+            if !handle.isWrite && ( response = await cache.match request )?
               yield { name: "cache-hit", scope, request, response }
               scope = "response"
               name = Normalize.name response.description
@@ -77,10 +72,11 @@ request = ( sublime ) ->
 
             else
 
-              if isWrite
+              if handle.isWrite
                 await cache.writethru request
                 writethruApplied = true
-                writeHandle.finishPreparing resolvedOrigin
+
+              handle.ready request
 
               yield { name: "cache-miss", scope, request }
 
@@ -95,20 +91,16 @@ request = ( sublime ) ->
                 scope = "request"
 
                 try
-                  if isWrite
-                    await writeHandle.waitForTurn()
-                  else
-                    await WriteQueue.waitForIdle resolvedOrigin
-
+                  await handle.turn()
                   response = await Metal.run request
 
                 catch error
 
                   if ( globalThis.navigator?.onLine == false )
 
-                    writeHandle?.suspend()
+                    handle.suspend()
                     retry = await retries.offline.retry()
-                    writeHandle?.resume() if retry
+                    handle.resume() if retry
 
                   else
 
@@ -128,14 +120,14 @@ request = ( sublime ) ->
                       if retries.unauthorized.retry()
                         yield { name, scope, request, response }
                         challenges = ( response.headers.get "www-authenticate" ) ? []
-                        writeHandle?.suspend()
+                        handle.suspend()
                         authenticated = yield {
                           name: "authenticate"
                           scope: "request"
                           challenges
                         }
                         if authenticated == true
-                          writeHandle?.resume()
+                          handle.resume()
                           retry = true
                           scope = "request"
                           request = await Request.Builder
@@ -147,7 +139,7 @@ request = ( sublime ) ->
                         if writethruApplied
                           writethruApplied = false
                           await cache.remove request
-                        writeHandle?.completeNetwork()
+                        handle.complete()
                         yield { name, scope, request, response }
 
                     when "too many requests", "service unavailable", "gateway timeout"
@@ -158,14 +150,14 @@ request = ( sublime ) ->
                         if writethruApplied
                           writethruApplied = false
                           await cache.remove request
-                        writeHandle?.completeNetwork()
+                        handle.complete()
                         yield { name, scope, request, response }
 
                     else
                       if writethruApplied
                         writethruApplied = false
                         await cache.remove request
-                      writeHandle?.completeNetwork()
+                      handle.complete()
                       yield { name, scope, request, response }
 
                 break unless retry
@@ -177,7 +169,7 @@ request = ( sublime ) ->
 
               if response?
 
-                if !isWrite
+                unless handle.isWrite
                   await cache.remove request
 
                 yield {
@@ -206,7 +198,7 @@ request = ( sublime ) ->
                 await cache.remove request
               catch
                 undefined
-            writeHandle?.release()
+            handle.release()
             name = Normalize.error error
             yield { name, scope, error }
             yield { name: "failure", scope, request, error }
@@ -220,6 +212,6 @@ request = ( sublime ) ->
           catch
             undefined
           finally
-            writeHandle?.release()
+            handle.release()
 
 export default request
