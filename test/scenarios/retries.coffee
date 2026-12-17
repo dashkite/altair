@@ -1,7 +1,7 @@
 import assert from "@dashkite/assert"
-import { HTTP, subtest, advance } from "./helpers"
+import { Address, HTTP, subtest, advance } from "./helpers"
 
-export default ({ origin }) -> [
+export default ({ origin, otherOrigin }) -> [
 
   subtest "server error", ->
     events = HTTP.get {
@@ -46,5 +46,27 @@ export default ({ origin }) -> [
     { value: { response }} = await advance events, "ok"
     assert.equal 200, response.status
     
+    await advance events, [ "success", "done" ]
+
+  subtest "503 Retry-After yields immediate pre-sleep retry with response", ->
+    started = Date.now()
+    events = HTTP.get {
+      origin: otherOrigin ? origin
+      target: "/waking-up/#{Address.make()}"
+    }
+    await advance events, "cache-miss"
+    { value: retryEvent } = await advance events, "retry"
+    elapsedBeforeRetryEvent = Date.now() - started
+    assert.equal 503, retryEvent.response?.status
+    assert.equal "0.4", retryEvent.response?.headers?.get "retry-after"
+    assert.equal 400, retryEvent.delay
+    assert.equal "database-resuming", retryEvent.response?.content?.code
+    assert ( elapsedBeforeRetryEvent < 350 )
+
+    { value: { response }} = await advance events, "ok"
+    assert.equal 200, response.status
+    assert.equal "awake", response.content?.message
+    assert (( Date.now() - started ) >= 380 )
+
     await advance events, [ "success", "done" ]
 ]

@@ -1,4 +1,5 @@
 import * as Fn from "@dashkite/joy/function"
+import { sleep } from "@dashkite/joy/time"
 import convert from "@dashkite/sublime/convert"
 import cache from "./cache"
 import Queue from "./queue"
@@ -88,6 +89,7 @@ request = ( sublime ) ->
               loop
 
                 retry = false
+                retryEmitted = false
                 scope = "request"
 
                 try
@@ -144,9 +146,26 @@ request = ( sublime ) ->
 
                     when "too many requests", "service unavailable", "gateway timeout"
 
-                      retry = await retries.http.retry response
+                      planned =
+                        if typeof retries.http.plan == "function"
+                          retries.http.plan response
+                        else
+                          retry: ( await retries.http.retry response )
+                          delay: null
+                      retry = planned.retry
 
-                      if !retry
+                      if retry
+                        yield {
+                          name: "retry"
+                          scope: "request"
+                          request
+                          response
+                          delay: planned.delay
+                        }
+                        retryEmitted = true
+                        if planned.delay?
+                          await sleep planned.delay
+                      else
                         if writethruApplied
                           writethruApplied = false
                           await cache.remove request
@@ -161,7 +180,8 @@ request = ( sublime ) ->
                       yield { name, scope, request, response }
 
                 break unless retry
-                yield { name: "retry", scope: "request", request }
+                unless retryEmitted
+                  yield { name: "retry", scope: "request", request }
 
               if writethruApplied
                 writethruApplied = false

@@ -142,6 +142,21 @@ api
       else
         response.status( 200 ).json { message: "success", id }
 
+  .get "/waking-up/:id", do ( counts = {}) ->
+    ( request, response ) ->
+      { id } = request.params
+      counts[ id ] ?= 0
+      if counts[ id ]++ % 2 == 0
+        response
+          .status 503
+          .set "retry-after", "0.4"
+          .set "cache-control", "no-store"
+          .json
+            error: "Server is waking up; please retry shortly."
+            code: "database-resuming"
+      else
+        response.status( 200 ).json { message: "awake", id }
+
   .get "/malformed-json", ( request, response ) ->
     response
       .status 200
