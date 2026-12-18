@@ -5,9 +5,9 @@ export default ({ origin }) -> [
 
   subtest "get", ->
 
-    events = HTTP.get { 
+    events = HTTP.get {
       origin
-      target: "/status/200" 
+      target: "/status/200"
     }
 
     # Cache miss
@@ -38,7 +38,7 @@ export default ({ origin }) -> [
       origin
       target: "/status/200"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
@@ -52,7 +52,7 @@ export default ({ origin }) -> [
       origin
       target: "/status/201"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
@@ -66,7 +66,7 @@ export default ({ origin }) -> [
       origin
       target: "/status/200"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
@@ -80,7 +80,7 @@ export default ({ origin }) -> [
       origin
       target: "/status/204"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
@@ -94,7 +94,7 @@ export default ({ origin }) -> [
       origin
       target: "/status/200"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
@@ -108,7 +108,7 @@ export default ({ origin }) -> [
       origin
       target: "/status/200"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
@@ -122,13 +122,13 @@ export default ({ origin }) -> [
       origin
       target: "/status/204"
     }
-    
+
     # Cache miss
     await advance events, "cache-miss"
 
     { value: { response }} = await advance events, "no-content"
     assert.equal 204, response.status
-  
+
     await advance events, [ "success", "done" ]
 
   subtest "yield from", ->

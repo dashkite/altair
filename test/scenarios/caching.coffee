@@ -9,7 +9,7 @@ export default ({ origin }) -> [
   subtest "write-through hit", ->
 
     id = Address.make()
-    
+
     pending = start HTTP.put {
       origin
       target: "/delay/200/#{ id }"
@@ -33,7 +33,7 @@ export default ({ origin }) -> [
 
     # allow the original PUT to finish
     await pending
-    
+
     # Subsequent GET should NOT hit cache (cleared)
     events = HTTP.get {
       origin
@@ -45,7 +45,7 @@ export default ({ origin }) -> [
   subtest "delete clears cache", ->
 
     id = Address.make()
-    
+
     # 1. Prime the cache with a PUT
     await start HTTP.put {
       origin
@@ -90,7 +90,7 @@ export default ({ origin }) -> [
     # Cache miss
     await advance events, "cache-miss"
 
-    # We might get retries depending on configuration, 
+    # We might get retries depending on configuration,
     # so we loop until we get 'failure'
     loop
       { done, value } = await advance events, throw: false
@@ -100,7 +100,7 @@ export default ({ origin }) -> [
         # Verify content is still available for recovery
         assert.deepEqual content, value.request.content
         break
-      
+
     await advance events, "done"
 
   subtest "write-through hit with vendor media type", ->

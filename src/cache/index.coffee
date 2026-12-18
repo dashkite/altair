@@ -78,18 +78,18 @@ class FallbackCache
     Object.assign ( new @ ), entries: new Map
 
   match: ( request ) ->
-    return undefined unless isGetRequest request
+    return undefined if !( isGetRequest request )
     stored = @entries.get requestKey request
     stored?.clone()
 
   put: ( request, response ) ->
-    return undefined unless isGetRequest request
+    return undefined if !( isGetRequest request )
     key = requestKey request
     @entries.set key, response.clone() if key? && response?
     undefined
 
   delete: ( request ) ->
-    return false unless isGetRequest request
+    return false if !( isGetRequest request )
     @entries.delete requestKey request
 
 openCacheStore = ( name ) ->
@@ -97,7 +97,7 @@ openCacheStore = ( name ) ->
     await globalThis.caches.open name
   else
     store = fallbackCaches.get name
-    unless store?
+    if !store?
       store = FallbackCache.make()
       fallbackCaches.set name, store
     store
@@ -110,7 +110,7 @@ cache = ({ Request, Response }) ->
       { content, method, specifier... } = request.data
       convert to: "fetch",
         Request.Builder.make { specifier..., method: "get" }
-    
+
     response: ( request ) ->
       headers = if ( contentType = resolveContentType request )?
         { "content-type": contentType }

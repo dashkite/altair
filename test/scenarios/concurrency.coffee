@@ -15,7 +15,7 @@ export default ({ origin }) -> [
             origin
             target: "/status/200/#{ i }"
           }
-          
+
           # Cache miss
           await advance events, "cache-miss"
 

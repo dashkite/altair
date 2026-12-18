@@ -16,7 +16,7 @@ Server.add "api", { app: api, port }
 Server.add "api-queue", { app: api, port: port + 2 }
 Server.add "api-other", { app: api, port: port + 3 }
 
-context = { 
+context = {
   scheme, domain, port
   origin: "#{ scheme }://#{ domain }:#{ port }"
   queueOrigin: "#{ scheme }://#{ domain }:#{ port + 2 }"

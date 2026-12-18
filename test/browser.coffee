@@ -11,7 +11,7 @@ do ->
   queueOrigin = "#{ scheme }://#{ domain }:#{ port + 2 }"
   otherOrigin = "#{ scheme }://#{ domain }:#{ port + 3 }"
   context = { scheme, domain, port, origin, queueOrigin, otherOrigin }
-  
+
   { parallel, sequential } = await scenarios()
 
   window.test =
@@ -24,8 +24,8 @@ do ->
           results.push test name, runner context
 
         # wait for all the tests to finish and save the result
-        window.test.results = 
-          cat window.test.results, 
+        window.test.results =
+          cat window.test.results,
             await Promise.all results
 
     sequential:

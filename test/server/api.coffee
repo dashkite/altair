@@ -17,7 +17,7 @@ queueBoxes = new Map
 
 getQueueBox = ( boxId ) ->
   box = queueBoxes.get boxId
-  unless box?
+  if !box?
     box =
       items: new Map
       log: []
@@ -97,7 +97,7 @@ api
     response.status( 401 ).send()
 
   .get "/json", ( request, response ) ->
-    response.status( 200 ).json { greeting: { from: "Yours Truly" } }
+    response.status( 200 ).json { greeting: { from: "Yours Truly" }}
 
   .get "/authorization", ( request, response ) ->
     if request.headers.authorization == "bearer secret"
@@ -110,10 +110,10 @@ api
     if request.headers.authorization == "rune secret-rune"
       response.status( 200 ).json { message: "sky-success" }
     else
-      response.set "www-authenticate", 'rune realm="altair"'
+      response.set "www-authenticate", "rune realm=\"altair\""
       response.status( 401 ).send()
 
-  .get "/too-many-requests/:id", do ( counts = {}) -> 
+  .get "/too-many-requests/:id", do ( counts = {}) ->
     ( request, response ) ->
       { id } = request.params
       counts[ id ] ?= 0
@@ -123,7 +123,7 @@ api
         response.status( 200 ).json { message: "success", id }
       counts[ id ]++
 
-  .get "/gateway-timeout/:id", do ( counts = {}) -> 
+  .get "/gateway-timeout/:id", do ( counts = {}) ->
     ( request, response ) ->
       { id } = request.params
       counts[ id ] ?= 0
@@ -133,7 +133,7 @@ api
         response.status( 200 ).json { message: "success", id }
       counts[ id ]++
 
-  .get "/flakey/:id", do ( counts = {}) -> 
+  .get "/flakey/:id", do ( counts = {}) ->
     ( request, response ) ->
       { id } = request.params
       counts[ id ] ?= 0
@@ -369,7 +369,7 @@ api
       box.log.push "protected:401"
       response
         .status 401
-        .set "www-authenticate", 'writetoken realm="queue"'
+        .set "www-authenticate", "writetoken realm=\"queue\""
         .send()
 
   .post "/queue/boxes/:box/flakey-items", ( request, response ) ->

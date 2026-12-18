@@ -63,10 +63,12 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         Value: baseSublime.Request.Value
         Builder: DeferredRequestBuilder
 
-  # Serialize individual subtests on `queueOrigin` so each scenario observes
-  # deterministic arrival/completion logs without cross-subtest contention,
-  # while keeping the scenario group in `parallel` so it runs in both Node
-  # and Chromium Mimic.
+  ###
+  Serialize individual subtests on `queueOrigin` so each scenario observes
+  deterministic arrival/completion logs without cross-subtest contention,
+  while keeping the scenario group in `parallel` so it runs in both Node
+  and Chromium Mimic.
+  ###
   chain = Promise.resolve()
   step = ( description, action ) ->
     subtest description, ->
@@ -100,7 +102,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         target: target
         query: query
 
-      { value: { response } } = await advance getEvents, "cache-hit"
+      { value: { response }} = await advance getEvents, "cache-hit"
       elapsed = Date.now() - startedAt
       assert elapsed < 180, "expected immediate cache-hit (< 180ms), took #{ elapsed }ms"
       assert.equal id, response.content.id
@@ -114,7 +116,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         target: target
         query: query
 
-      { value: { response: secondResponse } } = await advance secondGet, "cache-hit"
+      { value: { response: secondResponse }} = await advance secondGet, "cache-hit"
       assert.equal "Optimistic Edit", secondResponse.content.title
       await advance secondGet, [ "ok", "success", "done" ]
 
@@ -159,7 +161,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
       missElapsed = Date.now() - missStart
       assert missElapsed < 120, "expected immediate cache-miss (< 120ms), took #{ missElapsed }ms"
 
-      [ { value: { response: afterDeleteResponse } } ] = await Promise.all [
+      [{ value: { response: afterDeleteResponse }}] = await Promise.all [
         advance getAfterDelete, "ok"
         deletePending
       ]
@@ -192,7 +194,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
       await advance getAfterPost, "cache-miss"
       assert ( Date.now() - postMissStart ) < 120
 
-      [ { value: { response: afterPostResponse } } ] = await Promise.all [
+      [{ value: { response: afterPostResponse }}] = await Promise.all [
         advance getAfterPost, "ok"
         postPending
       ]
@@ -372,7 +374,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
       protectedWrite = HTTP.put
         origin: queueOrigin
         target: "/queue/boxes/#{ box }/protected/#{ protectedId }"
-        authorization: [ { challenge: { scheme: "writetoken" } } ]
+        authorization: [{ challenge: { scheme: "writetoken" }}]
         content: { id: protectedId, title: "Authorized Update" }
 
       await advance protectedWrite, [ "cache-miss", "unauthorized", "authenticate" ]
@@ -398,7 +400,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
       # Supply credentials and resume `protectedWrite` cleanly through `writes`
       writeToken = "queue-secret"
       await advance protectedWrite, name: "retry", next: true
-      { value: { response: protectedResponse } } = await advance protectedWrite, "ok"
+      { value: { response: protectedResponse }} = await advance protectedWrite, "ok"
       assert.equal 200, protectedResponse.status
       assert.equal "Authorized Update", protectedResponse.content.title
       await advance protectedWrite, [ "success", "done" ]
@@ -606,7 +608,7 @@ export default ({ origin, queueOrigin, otherOrigin }) ->
         origin: queueOrigin
         target: "/queue/boxes/#{ boxDeferred }/items"
 
-      { value: { response: hitResponse } } = await advance sameUrlGet, "cache-hit"
+      { value: { response: hitResponse }} = await advance sameUrlGet, "cache-hit"
       assert.equal "Resolved Asynchronously", hitResponse.content.title
       await advance sameUrlGet, [ "ok", "success", "done" ]
 

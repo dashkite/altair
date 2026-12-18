@@ -33,12 +33,12 @@ export default ({ origin }) ->
       events = HTTP.get {
         origin
         target: "/authorization"
-        authorization: [ { challenge: { scheme: "bearer" } } ]
+        authorization: [{ challenge: { scheme: "bearer" }}]
       }
 
       # 1. Cache miss, initial failure, and challenge
       await advance events, [ "cache-miss", "unauthorized", "authenticate" ]
-      
+
       # 3. We provide credentials
       bearerSecret = "secret"
 
@@ -83,9 +83,9 @@ export default ({ origin }) ->
       events = HTTP.get {
         origin
         target: "/always-unauthorized"
-        authorization: [ { challenge: { scheme: "bearer" } } ]
+        authorization: [{ challenge: { scheme: "bearer" }}]
       }
-      
+
       # Default limit for Retry.Counter is 3
       for i in [ 1..3 ]
 

@@ -5,14 +5,16 @@ WRITE_METHODS = new Set [
   "patch"
 ]
 
-# Microtask handoff window after a write settles before draining `reads`,
-# allowing chained writes (such as a follow-up PUT initiated inside
-# EventCoroutine `.when("created")` / `.when("success")`) to enter `writes`
-# ahead of queued `cache-miss` reads.
+###
+Microtask handoff window after a write settles before draining `reads`,
+allowing chained writes (such as a follow-up PUT initiated inside
+EventCoroutine `.when("created")` / `.when("success")`) to enter `writes`
+ahead of queued `cache-miss` reads.
+###
 GRACE_MICROTASK_TICKS = 8
 
 parseOrigin = ( value ) ->
-  return undefined unless value?
+  return undefined if !value?
   try
     if value instanceof URL
       if value.origin? && value.origin != "null"
@@ -61,7 +63,7 @@ nextSeq = 0
 
 getOriginQueue = ( origin ) ->
   q = origins.get origin
-  unless q?
+  if !q?
     q =
       origin: origin
       preparing: new Set
@@ -129,11 +131,13 @@ canRunHeadWrite = ( head ) ->
     ( head.phase == "queued" || head.phase == "active" ) &&
     !( hasEarlierUnresolved head.order )
 
-# Single per-origin scheduler:
-# 1. Flush any readers waiting solely on local `Cache.writethru` preparation.
-# 2. If `writes` has a ready head entry, dispatch it serially (FIFO, 1 at a time).
-# 3. Otherwise, once `writes` (and any chained-write grace window) is empty,
-#    drain `reads` concurrently in FIFO order.
+###
+Single per-origin scheduler:
+1. Flush any readers waiting solely on local `Cache.writethru` preparation.
+2. If `writes` has a ready head entry, dispatch it serially (FIFO, 1 at a time).
+3. Otherwise, once `writes` (and any chained-write grace window) is empty,
+   drain `reads` concurrently in FIFO order.
+###
 pump = ( q ) ->
   flushCallbacks q.beforeCache if canFlushBeforeCache q
   head = q.writes[ 0 ]
@@ -142,7 +146,7 @@ pump = ( q ) ->
     resolver = head.turnResolver
     head.turnResolver = null
     resolver()
-  else unless hasWriteActivity q
+  else if !( hasWriteActivity q )
     drainReadQueue q
     cleanupOriginQueue q
   return
@@ -167,7 +171,7 @@ beginWrite = ( preliminaryOrigin ) ->
     beforeCache: -> Promise.resolve()
 
     ready: ( request ) ->
-      return unless handle.phase == "preparing"
+      return if !( handle.phase == "preparing" )
       resolvedOrigin = extractRequestOrigin request, handle.origin
       oldOrigin = handle.origin
       handle.origin = resolvedOrigin
@@ -195,8 +199,8 @@ beginWrite = ( preliminaryOrigin ) ->
       return
 
     turn: ->
-      return Promise.resolve() unless handle.origin?
-      return Promise.resolve() unless handle.phase in [ "queued", "active" ]
+      return Promise.resolve() if !handle.origin?
+      return Promise.resolve() if !( handle.phase in [ "queued", "active" ])
       q = getOriginQueue handle.origin
       if q.writes[ 0 ] == handle && ( canRunHeadWrite handle )
         handle.phase = "active"
@@ -207,9 +211,9 @@ beginWrite = ( preliminaryOrigin ) ->
           return
 
     complete: ->
-      return unless handle.phase in [ "queued", "active" ]
+      return if !( handle.phase in [ "queued", "active" ])
       if handle.origin? && ( q = origins.get handle.origin )?
-        unless handle.holdingGrace
+        if !handle.holdingGrace
           q.graceCount += 1
           handle.holdingGrace = true
         handle.phase = "completing"
@@ -237,7 +241,7 @@ beginWrite = ( preliminaryOrigin ) ->
       return
 
     resume: ->
-      return unless handle.phase == "suspended"
+      return if !( handle.phase == "suspended" )
       handle.order = ++nextSeq
       handle.phase = "queued"
       if handle.origin?
@@ -310,12 +314,12 @@ beginRead = ( preliminaryOrigin ) ->
       return
 
     turn: ->
-      return Promise.resolve() unless handle.origin?
+      return Promise.resolve() if !handle.origin?
       existingQ = origins.get handle.origin
       if ( !existingQ? ) && ( unresolvedPreparing.size == 0 )
         return Promise.resolve()
       q = existingQ ? ( getOriginQueue handle.origin )
-      unless hasWriteActivity q
+      if !( hasWriteActivity q )
         cleanupOriginQueue q
         return Promise.resolve()
       new Promise ( resolve ) ->

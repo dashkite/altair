@@ -10,7 +10,7 @@ export default ({ queueOrigin, origin }) -> [
 
     targetOrigin = queueOrigin ? origin
     descriptor = Object.getOwnPropertyDescriptor globalThis, "caches"
-    return unless !descriptor? || descriptor.configurable
+    return if !( !descriptor? || descriptor.configurable )
 
     savedCaches = globalThis.caches
     delete globalThis.caches
@@ -35,12 +35,12 @@ export default ({ queueOrigin, origin }) -> [
       # Two separate clients both read cloned synthetic responses from the
       # named fallback store while `globalThis.caches` is undefined.
       getA = clientA.get { origin: targetOrigin, target, query }
-      { value: { response: resA } } = await advance getA, "cache-hit"
+      { value: { response: resA }} = await advance getA, "cache-hit"
       assert.equal "Fallback Cached", resA.content.title
       await advance getA, [ "ok", "success", "done" ]
 
       getB = clientB.get { origin: targetOrigin, target, query }
-      { value: { response: resB } } = await advance getB, "cache-hit"
+      { value: { response: resB }} = await advance getB, "cache-hit"
       assert.equal "Fallback Cached", resB.content.title
       await advance getB, [ "ok", "success", "done" ]
 
@@ -49,7 +49,7 @@ export default ({ queueOrigin, origin }) -> [
       # Post-settlement GET misses fallback cache and fetches persisted value
       getAfter = clientB.get { origin: targetOrigin, target, query }
       await advance getAfter, "cache-miss"
-      { value: { response: resAfter } } = await advance getAfter, "ok"
+      { value: { response: resAfter }} = await advance getAfter, "ok"
       assert.equal "Fallback Cached", resAfter.content.title
       await advance getAfter, [ "success", "done" ]
 

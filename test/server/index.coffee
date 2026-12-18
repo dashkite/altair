@@ -11,7 +11,7 @@ class Server
       for name in names
         @servers[ name ].start()
 
-  @stop: ( names ) -> 
+  @stop: ( names ) ->
     Promise.all do =>
       for name in names
         @servers[ name ].stop()

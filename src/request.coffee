@@ -9,7 +9,7 @@ Normalize =
   name: ( string ) -> string.toLowerCase().replace /\s+/g, "-"
   error: ( error ) ->
     if ( match = error.message.match /^(?:Error:\s*)?sublime:\s*(.+)$/i )
-      @name match[1]
+      @name match[ 1 ]
     else
       "error"
 
@@ -60,7 +60,7 @@ request = ( sublime ) ->
               .make specifier
               .get()
 
-            unless handle.isWrite
+            if !handle.isWrite
               await handle.beforeCache request
 
             if !handle.isWrite && ( response = await cache.match request )?
@@ -179,8 +179,8 @@ request = ( sublime ) ->
                       handle.complete()
                       yield { name, scope, request, response }
 
-                break unless retry
-                unless retryEmitted
+                break if !retry
+                if !retryEmitted
                   yield { name: "retry", scope: "request", request }
 
               if writethruApplied
@@ -189,7 +189,7 @@ request = ( sublime ) ->
 
               if response?
 
-                unless handle.isWrite
+                if !handle.isWrite
                   await cache.remove request
 
                 yield {

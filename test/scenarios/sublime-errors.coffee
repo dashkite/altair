@@ -6,7 +6,7 @@ export default ({ origin }) -> [
 
   subtest "malformed request", ->
     # Authorization must be an array.
-    # The error is thrown inside the generator during the 
+    # The error is thrown inside the generator during the
     # initial normalization (await request.get()).
     events = HTTP.get {
       origin
@@ -53,7 +53,7 @@ export default ({ origin }) -> [
     catch error
       assert error.message.includes "JSON"
 
-    # Note: Altair doesn't catch errors from the value object itself 
+    # Note: Altair doesn't catch errors from the value object itself
     # once it's been yielded to the client. This test verifies that
     # malformed content is indeed detectable.
 

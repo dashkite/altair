@@ -2,6 +2,9 @@
 import "@dashkite/altair/install"
 
 import { setGlobalDispatcher, Agent } from "undici"
+import { test } from "@dashkite/amen"
+import scenarios from "./scenarios"
+import Server from "./server"
 
 setGlobalDispatcher new Agent
   connectTimeout: 500
@@ -10,16 +13,11 @@ setGlobalDispatcher new Agent
 
 globalThis.navigator ?= onLine: true
 
-import { test } from "@dashkite/amen"
-
-import scenarios from "./scenarios"
-import Server from "./server"
-
-start = -> 
+start = ->
   globalThis.navigator.onLine = true
   Server.start [ "api" ]
 
-stop = -> 
+stop = ->
   globalThis.navigator.onLine = false
   Server.stop [ "api" ]
 
@@ -40,7 +38,7 @@ export default ( context ) ->
     await Promise.all results
 
     for name, scenario of sequential
-      results.push await test name, 
+      results.push await test name,
         await scenario { context..., start, stop }
 
   catch error
@@ -50,4 +48,4 @@ export default ( context ) ->
     await Server.stop [ "api", "api-queue", "api-other" ]
 
   results
-  
+

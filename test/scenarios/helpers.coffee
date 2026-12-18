@@ -29,7 +29,7 @@ subtest = ( description, action ) ->
 
 advance = curry binary do ->
 
-  Generic.make 
+  Generic.make
       name: "advance"
       default: ( args... ) ->
         console.log args
@@ -43,7 +43,7 @@ advance = curry binary do ->
         # consume the rest of the events so we don't hang
         start events
         throw value.error
-  
+
       assert.equal options.name, value.name if options.name?
       assert.equal options.scope, value.scope if options.scope?
       assert.equal options.done, done if options.done?
@@ -57,9 +57,9 @@ advance = curry binary do ->
       # TODO map should not pass an index (add mapIndexed?)
       f = ( options, i ) -> advance events, options
       start resolve map f, options
-        
 
-export { 
+
+export {
   Address
   trace
   HTTP
