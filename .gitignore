@@ -4,3 +4,5 @@ node_modules
 .log
 test/logs
 pnpm-lock.yaml
+.dust-bunny/
+.agents/teamwork/
